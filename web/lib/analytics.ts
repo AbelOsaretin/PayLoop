@@ -12,6 +12,12 @@ import { track } from "@vercel/analytics";
 export type AnalyticsEvent =
   "invoice_created" | "invoice_paid" | "faucet_requested" | "trustline_enabled";
 
+// Runs on every page, so it must never throw: a blocked or failing analytics
+// script must not break the user action that triggered the event.
 export function trackEvent(event: AnalyticsEvent) {
-  track(event);
+  try {
+    track(event);
+  } catch {
+    // Analytics is best-effort.
+  }
 }
