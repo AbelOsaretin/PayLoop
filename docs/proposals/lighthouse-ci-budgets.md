@@ -1,6 +1,6 @@
-# Lighthouse CI budgets proposal (abdulrcrtw-101)
+# Lighthouse CI budgets proposal
 
-Standalone proposal for adding automated performance, accessibility, and SEO budgets to PayLoop pull requests. This file does not create a workflow or config.
+Proposal for adding automated performance, accessibility, and SEO budgets to PayLoop pull requests. This file does not create a workflow or config.
 
 ## Routes
 

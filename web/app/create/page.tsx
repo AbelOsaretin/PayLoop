@@ -41,6 +41,12 @@ import {
   saveClient,
   type SavedClient,
 } from "@/lib/clients";
+import {
+  FederationError,
+  isFederationAddress,
+  lookupFederationAddress,
+  type FederationRecord,
+} from "@/lib/federation";
 
 type Result = { id: string; hash: string };
 const DRAFT_STORAGE_KEY = "payloop.create.draft";
@@ -131,6 +137,12 @@ export default function CreatePage() {
   const [manageClients, setManageClients] = useState(false);
   const [editingAddress, setEditingAddress] = useState<string | null>(null);
   const [editingNickname, setEditingNickname] = useState("");
+  const [federation, setFederation] = useState<
+    | { status: "idle" }
+    | { status: "resolving"; query: string }
+    | { status: "resolved"; record: FederationRecord }
+    | { status: "error"; query: string; message: string }
+  >({ status: "idle" });
   const token = useTokenMeta(tokenId);
 
   const configured = isConfigured();
@@ -153,6 +165,9 @@ export default function CreatePage() {
   }, [tokenId]);
 
   function validate(): string | null {
+    if (isFederationAddress(client)) {
+      return "Resolve the federation address and confirm the account first.";
+    }
     if (!client.startsWith("G") || client.length !== 56) {
       return "Enter a valid client Stellar address (starts with G, 56 chars).";
     }
@@ -182,6 +197,36 @@ export default function CreatePage() {
     );
     setClient(savedClient?.address ?? value.trim());
     if (savedClient) setClientNickname(savedClient.nickname);
+    setFederation({ status: "idle" });
+  }
+
+  async function resolveFederation() {
+    const query = client;
+    setFederation({ status: "resolving", query });
+    try {
+      const record = await lookupFederationAddress(query);
+      setFederation((current) =>
+        current.status === "resolving" && current.query === query
+          ? { status: "resolved", record }
+          : current,
+      );
+    } catch (e) {
+      const message =
+        e instanceof FederationError
+          ? e.message
+          : "Couldn't resolve that address.";
+      setFederation((current) =>
+        current.status === "resolving" && current.query === query
+          ? { status: "error", query, message }
+          : current,
+      );
+    }
+  }
+
+  function confirmFederation(record: FederationRecord) {
+    setClient(record.accountId);
+    if (!clientNickname.trim()) setClientNickname(record.stellarAddress);
+    setFederation({ status: "idle" });
   }
 
   function renameClient(addressToRename: string) {
@@ -444,12 +489,69 @@ export default function CreatePage() {
             <input
               id="client"
               className="input font-mono text-xs"
-              placeholder="GABC…"
+              placeholder="GABC… or name*example.com"
               value={client}
               onChange={(e) => chooseClient(e.target.value)}
               autoComplete="off"
               list="saved-clients"
             />
+            {isFederationAddress(client) &&
+              federation.status !== "resolved" && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    className="btn btn-ghost px-3 py-1.5 text-xs"
+                    onClick={resolveFederation}
+                    disabled={federation.status === "resolving"}
+                  >
+                    {federation.status === "resolving" ? (
+                      <Spinner />
+                    ) : (
+                      "Resolve address"
+                    )}
+                  </button>
+                  {federation.status === "error" && (
+                    <span role="alert" className="text-red-300">
+                      {federation.message}
+                    </span>
+                  )}
+                </div>
+              )}
+            {federation.status === "resolved" && (
+              <div
+                role="status"
+                className="mt-2 space-y-2 rounded-lg border border-white/10 p-3 text-xs"
+              >
+                <p className="text-slate-400">
+                  {federation.record.stellarAddress} resolves to:
+                </p>
+                <p className="break-all font-mono">
+                  {federation.record.accountId}
+                </p>
+                {federation.record.memo && (
+                  <p className="text-amber-300">
+                    This address expects a memo ({federation.record.memo}),
+                    which PayLoop invoices do not carry.
+                  </p>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    type="button"
+                    className="text-brand-200 underline"
+                    onClick={() => confirmFederation(federation.record)}
+                  >
+                    Use this account
+                  </button>
+                  <button
+                    type="button"
+                    className="text-slate-400 underline"
+                    onClick={() => setFederation({ status: "idle" })}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             <datalist id="saved-clients">
               {savedClients.map((saved) => (
                 <option
@@ -632,7 +734,9 @@ export default function CreatePage() {
             <button
               type="submit"
               disabled={submitting || wrongNetwork}
-              title={wrongNetwork ? "Switch Freighter to Testnet first" : undefined}
+              title={
+                wrongNetwork ? "Switch Freighter to Testnet first" : undefined
+              }
               className="btn-primary flex-1"
             >
               {submitting ? (

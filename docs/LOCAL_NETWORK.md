@@ -1,6 +1,6 @@
-# Local Stellar Quickstart development (abdulrcrtw-102)
+# Local Stellar Quickstart development
 
-Standalone guide for running PayLoop against a local Stellar Quickstart network. It does not link itself from `README.md`, `CONTRIBUTING.md`, or `contracts/DEPLOYMENT.md`.
+Guide for running PayLoop against a local Stellar Quickstart network instead of the shared testnet.
 
 ## Why use a local network
 
