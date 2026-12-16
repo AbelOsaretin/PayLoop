@@ -1,6 +1,6 @@
-# Peer dependency investigation (prismn-142)
+# Peer dependency investigation
 
-Standalone investigation plan for removing `legacy-peer-deps=true` from `web/.npmrc`. This document does not change `web/.npmrc`, `web/package.json`, or the lockfile.
+Investigation plan for removing `legacy-peer-deps=true` from `web/.npmrc`. This document does not change `web/.npmrc`, `web/package.json`, or the lockfile.
 
 ## Current state
 
@@ -12,12 +12,12 @@ legacy-peer-deps=true
 
 That setting suppresses npm's peer dependency validation. It may hide incompatibilities between the pinned web dependencies:
 
-- React `19.0.0` and React DOM `19.0.0`
-- Next.js `15.5.20`
-- `@sentry/nextjs` `8.47.0`
-- `@stellar/freighter-api` `3.0.0`
-- `@stellar/stellar-sdk` `16.0.1`
-- `@vercel/analytics` `1.4.1`
+- React `19.3.1` and React DOM `19.3.1`
+- Next.js `16.4.6`
+- `@sentry/nextjs` `11.21.0`
+- `@stellar/freighter-api` `6.0.1`
+- `@stellar/stellar-sdk` `17.4.0`
+- `@vercel/analytics` `2.0.1`
 
 ## Reproduction procedure
 
