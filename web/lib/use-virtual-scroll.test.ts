@@ -1,6 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { useVirtualScroll } from "./use-virtual-scroll";
+
+// @vitest-environment jsdom
 
 describe("useVirtualScroll", () => {
   it("initializes with correct start/end indices", () => {
@@ -10,7 +12,7 @@ describe("useVirtualScroll", () => {
         itemHeight: 50,
         overscan: 5,
         scrollElement: null,
-      })
+      }),
     );
 
     expect(result.current.startIndex).toBe(0);
@@ -25,10 +27,12 @@ describe("useVirtualScroll", () => {
         itemHeight: 44,
         overscan: 10,
         scrollElement: null,
-      })
+      }),
     );
 
     // Should render some items even without scroll element
-    expect(result.current.endIndex - result.current.startIndex).toBeGreaterThan(0);
+    expect(result.current.endIndex - result.current.startIndex).toBeGreaterThan(
+      0,
+    );
   });
 });

@@ -50,7 +50,9 @@ export async function detectWallet(): Promise<WalletState> {
 
 // Freighter's WatchWalletChanges polls the extension and reports account and
 // network switches. Return a stop function so the provider can clean up.
-export function watchWallet(onChange: (change: WalletChange) => void): () => void {
+export function watchWallet(
+  onChange: (change: WalletChange) => void,
+): () => void {
   if (typeof window === "undefined") return () => {};
   const watcher = new WatchWalletChanges(3000);
   watcher.watch(onChange);
@@ -79,19 +81,8 @@ export async function connectWallet(): Promise<string> {
       message:
         "Could not read your wallet address. Unlock Freighter and try again.",
     });
-}
-
-export async function subscribeWalletChanges(
-  id: WalletId,
-  listener: (change: WalletChange) => void
-): Promise<Unsubscribe> {
-  const adapter = getWalletAdapter(id);
-  if (!adapter.subscribe) return () => {};
-  try {
-    return await adapter.subscribe(listener);
-  } catch {
-    return () => {};
   }
+  return addr.address;
 }
 
 // contract.ts calls this unchanged. Guard against a wallet that reports a
@@ -114,13 +105,11 @@ export async function signXdr(xdr: string): Promise<string> {
     throw mapped.code === "UNKNOWN"
       ? new PayLoopError("WALLET_UNAVAILABLE", { cause: res.error })
       : mapped;
-  const adapter = getWalletAdapter(getActiveWalletId());
-  const network = await adapter.getNetwork().catch(() => null);
-  if (
-    network &&
-    !isExpectedNetwork(network.networkPassphrase, config.networkPassphrase)
-  ) {
-    throw new Error(WRONG_NETWORK_MESSAGE);
   }
-  return adapter.signXdr(xdr);
+  if (!res.signature) {
+    throw new PayLoopError("WALLET_UNAVAILABLE", {
+      message: "Failed to sign transaction.",
+    });
+  }
+  return res.signature;
 }
