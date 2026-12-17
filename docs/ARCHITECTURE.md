@@ -161,11 +161,13 @@ Next.js 15 App Router, React 19, TypeScript, Tailwind. Key modules:
     tokens = 10,000 USDC @ 7 decimals).
 
   Multiple wallets from one IP share the per-IP limit; one wallet can bypass
-  per-IP limits by using different IPs. The rate limiter interface (`RateLimiter`
-  in `web/lib/rate-limiter.ts`) can be extended with other backends (e.g.,
-  DynamoDB, PostgreSQL) as needed. Untouched premise: the route mints a demo
-  testnet asset and any deployment involving a real asset must still remove or
-  replace it.
+  per-IP limits by using different IPs. To stop distributed scripts, the route
+  also requires a Cloudflare Turnstile token, verified server-side before any
+  rate-limit check or mint. See `docs/adr/0005-faucet-bot-protection.md`.
+  The rate limiter interface (`RateLimiter` in `web/lib/rate-limiter.ts`) can be
+  extended with other backends (e.g., DynamoDB, PostgreSQL) as needed. Untouched
+  premise: the route mints a demo testnet asset and any deployment involving a
+  real asset must still remove or replace it.
 
 - **Read simulation source.** `web/lib/contract.ts` builds read simulations
   over a fixed, well-known funded testnet account (`READ_SOURCE`). It is only
@@ -181,6 +183,11 @@ Next.js 15 App Router, React 19, TypeScript, Tailwind. Key modules:
   the contract and now _verified by tests_ (the `MockAuth` tests in
   `contracts/invoice/src/test.rs` confirm create requires freelancer auth and
   fund requires client auth, with an impostor's auth rejected).
+- Before a prepared transaction is handed to the wallet, `web/lib/verify-transaction.ts`
+  decodes its XDR and asserts the source account, contract id, function name,
+  and arguments (including the invoice id). A mismatch aborts the signature
+  prompt, so a bug or a compromised dependency cannot silently redirect a
+  payment.
 - The UI displays invoice descriptions exactly as recorded on-chain; it does
   not rewrite or soften the raw data (see `humanizeDescription` in
   `web/lib/format.ts`).
