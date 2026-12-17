@@ -23,6 +23,7 @@ import { parseTokenBalance } from "./invoice-helpers";
 import { isValidInvoiceId } from "./invoice-helpers";
 import { buildFundInvoiceCall } from "./fund-invoice-call";
 import { signXdr } from "./wallet";
+import { verifyPreparedInvocation } from "./verify-transaction";
 import {
   failedTransactionError,
   PayLoopError,
@@ -280,6 +281,7 @@ async function invokeSigned(
   sourceAddress: string,
   method: string,
   args: xdr.ScVal[],
+  invoiceId?: string,
 ): Promise<{ hash: string; returnValue: unknown }> {
   const srv = server();
   const errorContext = { contractId: config.contractId };
@@ -303,8 +305,17 @@ async function invokeSigned(
     throw toPayLoopError(e, errorContext);
   }
 
+  const preparedXdr = prepared.toXDR();
+  verifyPreparedInvocation(preparedXdr, {
+    contractId: config.contractId,
+    functionName: method,
+    sourceAccount: sourceAddress,
+    args,
+    invoiceId,
+  });
+
   // Stage 2: sign. `signXdr` throws a PayLoopError (e.g. USER_REJECTED).
-  const signedXdr = await signXdr(prepared.toXDR());
+  const signedXdr = await signXdr(preparedXdr);
   const signedTx = TransactionBuilder.fromXDR(
     signedXdr,
     config.networkPassphrase,
@@ -402,7 +413,7 @@ export async function fundInvoice(
     invoiceId,
     thirdParty,
   );
-  const { hash } = await invokeSigned(payerAddress, method, args);
+  const { hash } = await invokeSigned(payerAddress, method, args, invoiceId);
   return { hash };
 }
 

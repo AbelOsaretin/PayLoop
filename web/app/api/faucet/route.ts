@@ -6,6 +6,10 @@ import {
   handleFaucetRequest,
   submitMint,
 } from "@/lib/faucet";
+import {
+  TurnstileVerificationError,
+  verifyTurnstileToken,
+} from "@/lib/turnstile";
 
 // Server-only faucet: mints test USDC (a Stellar Asset Contract) to a user.
 // The SAC admin is the asset issuer; its secret lives in USDC_ISSUER_SECRET and
@@ -48,9 +52,11 @@ export async function POST(req: Request) {
   }
 
   let address: unknown;
+  let turnstileToken: unknown;
   try {
     const body = await req.json();
     address = body?.address;
+    turnstileToken = body?.turnstileToken;
   } catch {
     address = undefined;
   }
@@ -60,6 +66,21 @@ export async function POST(req: Request) {
     req.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
     req.headers.get("x-real-ip") ||
     "unknown";
+
+  try {
+    await verifyTurnstileToken(turnstileToken, ip);
+  } catch (error) {
+    if (error instanceof TurnstileVerificationError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.status },
+      );
+    }
+    return NextResponse.json(
+      { error: "Bot check could not be verified." },
+      { status: 503 },
+    );
+  }
 
   const tokenConfig = getTokenConfig(tokenId);
   const result = await handleFaucetRequest({

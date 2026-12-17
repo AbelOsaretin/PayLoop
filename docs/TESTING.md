@@ -16,17 +16,20 @@ PayLoop has two main components that benefit from different testing strategies:
 The contract test suite in `contracts/invoice/src/test.rs` contains **26 tests** organized into three categories:
 
 #### Core Functionality (Using `mock_all_auths`)
+
 - Fast tests that verify business logic with all authorizations mocked
 - Examples: `create_then_fund_pays_freelancer`, `double_funding_is_rejected`, `funding_short_balance_errors`
 - These are the first tests to write for a new feature
 
 #### Authorization Tests (Using `MockAuth` without `mock_all_auths`)
+
 - Explicitly verify that exactly the correct parties signed each operation
 - Use `MockAuth` and `MockAuthInvoke` to construct precise auth chains
 - Include `sub_invokes` for nested token transfers to show the full authorization flow
 - Examples: `create_invoice_succeeds_with_freelancer_auth`, `fund_invoice_succeeds_with_client_auth`
 
 #### Edge Cases and Pagination
+
 - Boundary conditions: empty descriptions, self-directed invoices, insufficient balance
 - Pagination and counting: invoice IDs increment, range queries respect bounds
 - Unknown addresses: return empty lists (no errors)
@@ -69,6 +72,7 @@ contract.fund_invoice(&id);
 ```
 
 This pattern proves:
+
 - The signer is exactly the right address (not an impostor)
 - The function name matches what was actually called
 - The arguments match exactly
@@ -90,10 +94,10 @@ Example template:
 fn my_new_feature_works() {
     let s = setup();  // or auth_setup() for authorization tests
     let freelancer = Address::generate(&s.env);
-    
+
     // Execute the operation
     let result = s.contract.my_new_function(&freelancer);
-    
+
     // Verify state changed correctly
     assert_eq!(result, expected_value);
     let stored = s.contract.get_state(&freelancer);
@@ -106,17 +110,31 @@ fn my_new_feature_works() {
 ### Current Approach
 
 The web app uses:
+
 - **TypeScript strict mode** (`tsconfig.json`) — catches type errors at build time
 - **ESLint** (`npm run lint` in `web/`) — enforces code style and common bugs
+- **Vitest** (`npm run test:vitest`) — unit tests for TypeScript modules
+- **Node.js native test runner** (`npm run test:node`) — unit tests for JavaScript/CommonJS modules
 - **Next.js build** (`npm run build`) — catches route and config issues
 
-No unit test framework is currently configured, but the app can be manually tested:
+Running all tests:
 
 ```bash
 cd web
 npm install
-npm run dev
-# Open http://localhost:3000 and manually test features
+npm test  # Runs both Vitest (.ts) and Node native tests (.mjs)
+```
+
+Vitest tests only:
+
+```bash
+npm run test:vitest
+```
+
+Node native tests only:
+
+```bash
+npm run test:node
 ```
 
 ### Manual Testing Checklist
@@ -136,7 +154,10 @@ The app uses TypeScript `strict` mode. When adding features:
 
 ```typescript
 // ✅ Good: explicit types
-function createInvoice(freelancer: Address, amount: i128): Promise<InvoiceResult> {
+function createInvoice(
+  freelancer: Address,
+  amount: i128,
+): Promise<InvoiceResult> {
   // ...
 }
 
@@ -161,10 +182,10 @@ Fix any warnings before committing. Violations are also caught in the GitHub Act
 
 Both components are tested in GitHub Actions on every push and pull request:
 
-| Workflow | Tests | Required to pass PR |
-| --- | --- | --- |
-| `contract.yml` | `cargo test` | Yes |
-| `web.yml` | `npm run lint`, `npm run build` | Yes |
+| Workflow       | Tests                           | Required to pass PR |
+| -------------- | ------------------------------- | ------------------- |
+| `contract.yml` | `cargo test`                    | Yes                 |
+| `web.yml`      | `npm run lint`, `npm run build` | Yes                 |
 
 Failing tests or lint errors block PR merge until fixed.
 
@@ -173,12 +194,14 @@ Failing tests or lint errors block PR merge until fixed.
 ### Contracts
 
 ✅ **Testable pattern:**
+
 - Separate concerns: storage, authorization, business logic
 - Use `require_auth` explicitly for every write operation
 - Return typed `Result<T, Error>` from fallible operations
 - Emit events for indexers (InvoiceCreated, InvoicePaid)
 
 ❌ **Hard to test:**
+
 - Global state mutations without clear guards
 - Implicit authorization (relying on a wrapper to call `require_auth`)
 - Panics instead of error returns
@@ -187,12 +210,14 @@ Failing tests or lint errors block PR merge until fixed.
 ### Web App
 
 ✅ **Testable pattern:**
+
 - Pure functions for formatting and validation
 - Extract contract calls into `lib/contract.ts` (testable via TypeScript type checking)
 - Use error boundaries for failure states
 - Log errors to Sentry for monitoring
 
 ❌ **Hard to test:**
+
 - Complex component logic mixed with render
 - Network calls deep in component trees
 - Hardcoded addresses or secrets (use env vars)
