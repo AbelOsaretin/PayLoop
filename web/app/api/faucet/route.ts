@@ -6,6 +6,8 @@ import {
   handleFaucetRequest,
   submitMint,
 } from "@/lib/faucet";
+import { FORBIDDEN_ORIGIN_MESSAGE, isAllowedOrigin } from "@/lib/origin";
+import { readJsonBody } from "@/lib/request-body";
 
 // Server-only faucet: mints test USDC (a Stellar Asset Contract) to a user.
 // The SAC admin is the asset issuer; its secret lives in USDC_ISSUER_SECRET and
@@ -47,13 +49,21 @@ export async function POST(req: Request) {
     );
   }
 
-  let address: unknown;
-  try {
-    const body = await req.json();
-    address = body?.address;
-  } catch {
-    address = undefined;
+  if (!isAllowedOrigin(req)) {
+    return NextResponse.json(
+      { error: FORBIDDEN_ORIGIN_MESSAGE },
+      { status: 403 },
+    );
   }
+
+  const parsed = await readJsonBody(req);
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: parsed.error },
+      { status: parsed.status },
+    );
+  }
+  const address = (parsed.body as { address?: unknown } | null)?.address;
 
   // Extract client IP (works on Vercel and most proxies)
   const ip =

@@ -137,6 +137,24 @@ Node native tests only:
 npm run test:node
 ```
 
+### Component tests
+
+Vitest runs in the `node` environment by default. A test that renders React
+lives next to the component as `components/<Name>.test.tsx` and starts with:
+
+```tsx
+// @vitest-environment jsdom
+import { render, screen } from "@testing-library/react";
+```
+
+`web/vitest.setup.ts` unmounts rendered trees after each test.
+`components/ui.test.tsx` is a small working example. Run it with:
+
+```bash
+cd web
+npx vitest run components/ui.test.tsx
+```
+
 ### Manual Testing Checklist
 
 1. **Wallet connection** — Freighter connects and displays account balance

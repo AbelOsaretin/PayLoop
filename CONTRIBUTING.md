@@ -63,6 +63,30 @@ npm run lint
 npm run build
 ```
 
+### Install scripts
+
+`web/.npmrc` sets `ignore-scripts=true`, so `npm install` and `npm ci` do not run
+dependency install scripts, locally or in CI. No package is currently
+allow-listed. The packages in the lockfile that declare one ship prebuilt
+binaries or only use it for optional checks:
+
+| Package | What its script does | Needed |
+| --- | --- | --- |
+| `@parcel/watcher`, `fsevents`, `unrs-resolver`, `@swc/core` | native binary check or build fallback; prebuilt binaries are used | No |
+| `bufferutil`, `utf-8-validate`, `secp256k1` | optional native build; prebuilds load at runtime | No |
+| `@reown/appkit` | post-install check | No |
+| `lefthook` | installs git hooks; run `lefthook install` yourself (below) | No |
+
+If a new dependency really needs its script, rebuild only that package, add the
+command to this table and to the CI workflow:
+
+```bash
+npm rebuild <package> --ignore-scripts=false
+```
+
+`ignore-scripts` also disables `pre*` and `post*` npm scripts, so do not rely on
+them in `package.json`.
+
 ### Formatting
 
 The `web/` project is formatted with [Prettier](https://prettier.io) (config in
