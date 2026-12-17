@@ -11,7 +11,9 @@
     "analyze": "ANALYZE=true next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "vitest run",
+    "test": "npm run test:vitest && npm run test:node",
+    "test:vitest": "vitest run",
+    "test:node": "node --test lib/__tests__/**/*.test.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
@@ -39,6 +41,7 @@
     "prettier": "^3.10.2",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
