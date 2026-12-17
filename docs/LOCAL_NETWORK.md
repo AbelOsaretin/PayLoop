@@ -99,6 +99,20 @@ Open the app, connect Freighter with the funded account, switch Freighter to the
 4. Open the `/pay/[id]` link with the client wallet.
 5. Fund the invoice and confirm the activity feed updates.
 
+## Automated integration test
+
+`scripts/local-integration.sh` starts its own Quickstart container, deploys the
+built wasm, creates and funds an invoice, checks the balances and removes the
+container. It needs Docker, the Stellar CLI and `jq`:
+
+```bash
+bash scripts/local-integration.sh
+```
+
+CI runs it (`.github/workflows/integration.yml`) on pull requests that touch the
+contract, and on manual dispatch. The script deploys with the constructor, which
+replaces the `initialize` call shown in step 3 above.
+
 ## Known limitations
 
 - The local faucet route only accepts the shared testnet passphrase, so use `stellar keys ... --fund` or the issuer CLI command for local accounts.

@@ -261,6 +261,7 @@ Submission evidence, metrics, survey data, screenshots, and evaluation artifacts
 
 ## Contributing & license
 
+- Something not working? See the [troubleshooting guide](docs/TROUBLESHOOTING.md).
 - Bugs and feature requests: open an issue; see [CONTRIBUTING.md](CONTRIBUTING.md)
   for what to include and the review process. Security reports: private security
   advisory per [SECURITY.md](SECURITY.md).

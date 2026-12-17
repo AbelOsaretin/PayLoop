@@ -149,6 +149,19 @@ export default function HelpPage() {
         ]}
       />
 
+      <p className="text-sm text-slate-400">
+        Still stuck? See the{" "}
+        <a
+          href="https://github.com/Yormee-103/PayLoop/blob/main/docs/TROUBLESHOOTING.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-brand-300 hover:underline"
+        >
+          full troubleshooting guide
+        </a>
+        .
+      </p>
+
       <Section
         title="Troubleshooting"
         items={[
