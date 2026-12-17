@@ -20,7 +20,9 @@ export type FaucetConfirmationOptions = {
   symbol?: string;
 };
 
-export function isFaucetSuccess(response: FaucetResponse): response is FaucetSuccessResponse {
+export function isFaucetSuccess(
+  response: FaucetResponse,
+): response is FaucetSuccessResponse {
   return response.ok === true && typeof response.hash === "string";
 }
 
@@ -31,7 +33,10 @@ export function normalizeFaucetAmount(
   const decimals = options.decimals ?? 7;
   const stroopsPerUnit = options.stroopsPerUnit ?? 10n ** BigInt(decimals);
 
-  if (typeof response.mintedAmountHuman === "string" || typeof response.mintedAmountHuman === "number") {
+  if (
+    typeof response.mintedAmountHuman === "string" ||
+    typeof response.mintedAmountHuman === "number"
+  ) {
     return formatDecimalAmount(response.mintedAmountHuman, decimals);
   }
 
@@ -39,7 +44,10 @@ export function normalizeFaucetAmount(
     return stroopsToDecimal(response.mintedAmount, decimals, stroopsPerUnit);
   }
 
-  if (typeof response.mintedAmount === "number" || typeof response.mintedAmount === "string") {
+  if (
+    typeof response.mintedAmount === "number" ||
+    typeof response.mintedAmount === "string"
+  ) {
     return formatDecimalAmount(response.mintedAmount, decimals);
   }
 
@@ -57,7 +65,11 @@ export function formatFaucetConfirmationMessage(
   return `Sent ${normalizeFaucetAmount(response, options)} ${symbol}`;
 }
 
-function stroopsToDecimal(value: bigint, decimals: number, stroopsPerUnit: bigint): string {
+function stroopsToDecimal(
+  value: bigint,
+  decimals: number,
+  stroopsPerUnit: bigint,
+): string {
   const negative = value < 0n;
   const absolute = negative ? -value : value;
   const whole = absolute / stroopsPerUnit;

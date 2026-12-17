@@ -23,7 +23,11 @@ export function NoWalletGuidance({
 }: NoWalletGuidanceProps) {
   if (installed) return null;
 
-  const label = networkLabel ?? (network === "TESTNET" ? "Stellar testnet" : network || "the expected network");
+  const label =
+    networkLabel ??
+    (network === "TESTNET"
+      ? "Stellar testnet"
+      : network || "the expected network");
 
   return (
     <section
@@ -63,7 +67,8 @@ export function NoWalletGuidance({
       </ol>
 
       <p className="rounded-lg bg-slate-900/60 p-3 text-xs text-slate-400">
-        This payment uses {label}. If your wallet is on a different network, switch it before connecting.
+        This payment uses {label}. If your wallet is on a different network,
+        switch it before connecting.
       </p>
 
       {onConnect ? (
