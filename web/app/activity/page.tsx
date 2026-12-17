@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Alert, Spinner, StatusBadge, EmptyState } from "@/components/ui";
 import { ScanStatus } from "@/components/ScanStatus";
@@ -9,17 +9,12 @@ import type { Invoice } from "@/lib/contract";
 import { SettledVolumeChart } from "@/components/charts/SettledVolumeChart";
 import { StatusSplitBar } from "@/components/charts/StatusSplitBar";
 import { useInvoiceScan } from "@/lib/use-invoice-scan";
-import {
-  formatAmount,
-  formatDate,
-  humanizeDescription,
-} from "@/lib/format";
+import { formatAmount, formatDate, humanizeDescription } from "@/lib/format";
 import { config, explorer, getTokenConfig, isConfigured } from "@/lib/config";
 import { TokenAmount } from "@/components/TokenAmount";
 import { bucketSettledVolume } from "@/lib/stats";
 import { toCsv } from "@/lib/csv";
-
-const PAGE_SIZE = 10;
+import { useVirtualScroll } from "@/lib/use-virtual-scroll";
 
 type ActivityStatusFilter = "all" | Invoice["status"];
 type SortKey =
@@ -39,7 +34,7 @@ export default function ActivityPage() {
   const scan = useInvoiceScan();
   const invoices = useMemo(
     () => [...scan.invoices].reverse(), // newest first
-    [scan.invoices]
+    [scan.invoices],
   );
   const { loading, error, reachedCap, scannedThrough } = scan;
   const load = scan.retry;
@@ -47,7 +42,8 @@ export default function ActivityPage() {
   const [statusFilter, setStatusFilter] = useState<ActivityStatusFilter>("all");
   const [sortKey, setSortKey] = useState<SortKey>("created");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [page, setPage] = useState(1);
+  const tableBodyRef = useRef<HTMLTableSectionElement>(null);
+  const mobileScrollRef = useRef<HTMLDivElement>(null);
 
   function downloadCsv() {
     // Export the loaded on-chain invoices as CSV, reusable proof of usage
@@ -92,30 +88,41 @@ export default function ActivityPage() {
   }
 
   if (!isConfigured()) {
-    return (
-      <Alert kind="info">The contract isn&apos;t configured yet.</Alert>
-    );
+    return <Alert kind="info">The contract isn&apos;t configured yet.</Alert>;
   }
 
   const normalizedQuery = query.trim().toLowerCase();
   const filteredInvoices = invoices.filter(
     (invoice) =>
       (statusFilter === "all" || invoice.status === statusFilter) &&
-      invoiceMatchesQuery(invoice, normalizedQuery)
+      invoiceMatchesQuery(invoice, normalizedQuery),
   );
   const sortedInvoices = [...filteredInvoices].sort((a, b) =>
-    compareActivityInvoices(a, b, sortKey, sortDirection)
+    compareActivityInvoices(a, b, sortKey, sortDirection),
   );
-  const pageCount = Math.max(
-    1,
-    Math.ceil(sortedInvoices.length / PAGE_SIZE)
+
+  // Virtual scroll for large table/list
+  const { startIndex, endIndex } = useVirtualScroll({
+    itemCount: sortedInvoices.length,
+    itemHeight: 44, // table row height
+    overscan: 10,
+    scrollElement: tableBodyRef.current,
+  });
+
+  // Also track virtualization for mobile
+  const { startIndex: mobileStartIndex, endIndex: mobileEndIndex } =
+    useVirtualScroll({
+      itemCount: sortedInvoices.length,
+      itemHeight: 128, // mobile card height
+      overscan: 5,
+      scrollElement: mobileScrollRef.current,
+    });
+
+  const virtualizedInvoices = sortedInvoices.slice(startIndex, endIndex);
+  const mobileVirtualizedInvoices = sortedInvoices.slice(
+    mobileStartIndex,
+    mobileEndIndex,
   );
-  const safePage = Math.min(Math.max(page, 1), pageCount);
-  const pageStart = (safePage - 1) * PAGE_SIZE;
-  const pageEnd = Math.min(pageStart + PAGE_SIZE, sortedInvoices.length);
-  const pagedInvoices = sortedInvoices.slice(pageStart, pageEnd);
-  const rangeStart = sortedInvoices.length === 0 ? 0 : pageStart + 1;
-  const rangeEnd = pageEnd;
 
   function handleSort(key: SortKey) {
     const nextDirection =
@@ -126,13 +133,11 @@ export default function ActivityPage() {
         : defaultSortDirection(key);
     setSortKey(key);
     setSortDirection(nextDirection);
-    setPage(1);
   }
 
   function clearFilters() {
     setQuery("");
     setStatusFilter("all");
-    setPage(1);
   }
 
   const paid = invoices.filter((i) => i.status === "Paid");
@@ -144,7 +149,7 @@ export default function ActivityPage() {
   });
   const paidByToken = new Map<string, bigint>();
   paid.forEach((i) =>
-    paidByToken.set(i.token, (paidByToken.get(i.token) ?? 0n) + i.amount)
+    paidByToken.set(i.token, (paidByToken.get(i.token) ?? 0n) + i.amount),
   );
   const { granularity, buckets } = bucketSettledVolume(paid);
 
@@ -231,7 +236,11 @@ export default function ActivityPage() {
           aria-label="Loading activity"
         >
           {[0, 1, 2].map((i) => (
-            <div key={i} className="card h-20 animate-pulse bg-white/5" aria-hidden />
+            <div
+              key={i}
+              className="card h-20 animate-pulse bg-white/5"
+              aria-hidden
+            />
           ))}
         </div>
       ) : invoices.length === 0 ? (
@@ -259,7 +268,6 @@ export default function ActivityPage() {
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
-                  setPage(1);
                 }}
               />
             </div>
@@ -273,7 +281,6 @@ export default function ActivityPage() {
                 value={statusFilter}
                 onChange={(event) => {
                   setStatusFilter(event.target.value as ActivityStatusFilter);
-                  setPage(1);
                 }}
               >
                 <option value="all">All statuses</option>
@@ -284,7 +291,7 @@ export default function ActivityPage() {
             <p className="text-xs text-slate-400 lg:pb-2.5">
               {filteredInvoices.length === 0
                 ? "No matching invoices"
-                : `Showing ${rangeStart}–${rangeEnd} of ${filteredInvoices.length}`}
+                : `Showing ${sortedInvoices.length} invoices`}
             </p>
           </div>
 
@@ -304,13 +311,13 @@ export default function ActivityPage() {
             />
           ) : (
             <>
-              <div className="overflow-hidden rounded-2xl border border-white/10">
+              <div className="overflow-hidden rounded-2xl border border-white/10 max-h-[70vh]">
                 {/* Table on sm+, stacked cards on mobile */}
                 <table className="hidden w-full text-sm sm:table">
                   <caption className="sr-only">
                     PayLoop invoice activity
                   </caption>
-                  <thead className="bg-white/5 text-left text-xs uppercase tracking-wide text-slate-400">
+                  <thead className="bg-white/5 text-left text-xs uppercase tracking-wide text-slate-400 sticky top-0">
                     <tr>
                       <SortHeader
                         label="#"
@@ -364,40 +371,71 @@ export default function ActivityPage() {
                       />
                     </tr>
                   </thead>
-                  <tbody>
-                    {pagedInvoices.map((inv) => (
-                      <tr
-                        key={inv.id}
-                        className="border-t border-white/5 hover:bg-white/[0.02]"
-                      >
-                        <td className="px-4 py-3 font-mono text-slate-400">
-                          {inv.id}
-                        </td>
-                        <td className="max-w-[16rem] truncate px-4 py-3">
-                          {humanizeDescription(inv.description) || "—"}
-                        </td>
-                        <td className="px-4 py-3">
-                          <WalletLink addr={inv.freelancer} />
-                        </td>
-                        <td className="px-4 py-3">
-                          <WalletLink addr={inv.client} />
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold">
-                          <TokenAmount amount={inv.amount} tokenId={inv.token} />
-                        </td>
-                        <td className="px-4 py-3">
-                          <StatusBadge status={inv.status} />
-                        </td>
-                        <td className="px-4 py-3 text-slate-400">
-                          {formatDate(inv.createdAt)}
-                        </td>
-                      </tr>
+                  <tbody ref={tableBodyRef} className="block">
+                    {virtualizedInvoices.map((inv, idx) => (
+                      <>
+                        {idx === 0 && startIndex > 0 && (
+                          <tr
+                            key="spacer-top"
+                            style={{ height: `${startIndex * 44}px` }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <tr
+                          key={inv.id}
+                          className="border-t border-white/5 hover:bg-white/[0.02]"
+                        >
+                          <td className="px-4 py-3 font-mono text-slate-400">
+                            {inv.id}
+                          </td>
+                          <td className="max-w-[16rem] truncate px-4 py-3">
+                            {humanizeDescription(inv.description) || "—"}
+                          </td>
+                          <td className="px-4 py-3">
+                            <WalletLink addr={inv.freelancer} />
+                          </td>
+                          <td className="px-4 py-3">
+                            <WalletLink addr={inv.client} />
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold">
+                            <TokenAmount
+                              amount={inv.amount}
+                              tokenId={inv.token}
+                            />
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusBadge status={inv.status} />
+                          </td>
+                          <td className="px-4 py-3 text-slate-400">
+                            {formatDate(inv.createdAt)}
+                          </td>
+                        </tr>
+                        {idx === virtualizedInvoices.length - 1 &&
+                          endIndex < sortedInvoices.length && (
+                            <tr
+                              key="spacer-bottom"
+                              style={{
+                                height: `${Math.max(0, (sortedInvoices.length - endIndex) * 44)}px`,
+                              }}
+                              aria-hidden="true"
+                            />
+                          )}
+                      </>
                     ))}
                   </tbody>
                 </table>
 
-                <div className="divide-y divide-white/5 sm:hidden">
-                  {pagedInvoices.map((inv) => (
+                <div
+                  ref={mobileScrollRef}
+                  className="divide-y divide-white/5 sm:hidden max-h-[60vh] overflow-y-auto"
+                >
+                  <div
+                    style={{
+                      height: `${mobileStartIndex * 128}px`,
+                    }}
+                    aria-hidden="true"
+                  />
+                  {mobileVirtualizedInvoices.map((inv) => (
                     <div key={inv.id} className="space-y-2 bg-ink-800/40 p-4">
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-xs text-slate-400">
@@ -410,7 +448,10 @@ export default function ActivityPage() {
                           {humanizeDescription(inv.description) || "—"}
                         </span>
                         <span className="ml-2 shrink-0 font-semibold">
-                          <TokenAmount amount={inv.amount} tokenId={inv.token} />
+                          <TokenAmount
+                            amount={inv.amount}
+                            tokenId={inv.token}
+                          />
                         </span>
                       </div>
                       <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-slate-400">
@@ -426,32 +467,21 @@ export default function ActivityPage() {
                       </div>
                     </div>
                   ))}
+                  <div
+                    style={{
+                      height: `${Math.max(0, (sortedInvoices.length - mobileEndIndex) * 128)}px`,
+                    }}
+                    aria-hidden="true"
+                  />
                 </div>
               </div>
 
               <nav
                 aria-label="Invoice pagination"
-                className="flex items-center justify-between gap-3"
+                className="text-xs text-slate-400"
               >
-                <button
-                  type="button"
-                  onClick={() => setPage(safePage - 1)}
-                  disabled={safePage <= 1}
-                  className="btn-ghost text-xs"
-                >
-                  Previous
-                </button>
-                <span className="text-xs text-slate-400" aria-live="polite">
-                  Page {safePage} of {pageCount}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPage(safePage + 1)}
-                  disabled={safePage >= pageCount}
-                  className="btn-ghost text-xs"
-                >
-                  Next
-                </button>
+                Showing all {sortedInvoices.length} invoices with virtual
+                scrolling for smooth performance.
               </nav>
             </>
           )}
@@ -494,16 +524,14 @@ function compareInvoiceIds(a: Invoice, b: Invoice): number {
 }
 
 function defaultSortDirection(key: SortKey): SortDirection {
-  return key === "created" || key === "amount" || key === "id"
-    ? "desc"
-    : "asc";
+  return key === "created" || key === "amount" || key === "id" ? "desc" : "asc";
 }
 
 function compareActivityInvoices(
   a: Invoice,
   b: Invoice,
   key: SortKey,
-  direction: SortDirection
+  direction: SortDirection,
 ): number {
   let result = 0;
   switch (key) {
@@ -512,7 +540,7 @@ function compareActivityInvoices(
       break;
     case "description":
       result = humanizeDescription(a.description).localeCompare(
-        humanizeDescription(b.description)
+        humanizeDescription(b.description),
       );
       break;
     case "freelancer":
