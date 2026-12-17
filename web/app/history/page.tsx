@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useWallet } from "@/components/WalletProvider";
 import { ConnectPrompt } from "@/components/ConnectPrompt";
@@ -23,6 +23,7 @@ import { getTokenConfig, isConfigured } from "@/lib/config";
 import { TokenAmount } from "@/components/TokenAmount";
 import { fromBaseUnits } from "@/lib/format";
 import { buildCreateInvoiceUrl } from "@/lib/invoice-helpers";
+import { useVirtualScroll } from "@/lib/use-virtual-scroll";
 
 type StatusFilter = "all" | "Pending" | "Paid";
 type RoleFilter = "all" | "freelancer" | "client";
@@ -60,6 +61,7 @@ export default function HistoryPage() {
   const [filters, setFilters] = useState<HistoryFilters>(DEFAULT_FILTERS);
   const { query, status, role } = filters;
   const [preview, setPreview] = useState<Invoice | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const syncFromLocation = () => setFilters(readFiltersFromLocation());
@@ -67,32 +69,6 @@ export default function HistoryPage() {
     window.addEventListener("popstate", syncFromLocation);
     return () => window.removeEventListener("popstate", syncFromLocation);
   }, []);
-
-  function updateFilters(
-    next: HistoryFilters,
-    historyMode: "push" | "replace" = "push",
-  ) {
-    if (
-      next.query === filters.query &&
-      next.status === filters.status &&
-      next.role === filters.role
-    ) {
-      return;
-    }
-    setFilters(next);
-    const params = new URLSearchParams(window.location.search);
-    if (next.query) params.set("query", next.query);
-    else params.delete("query");
-    if (next.status === "all") params.delete("status");
-    else params.set("status", next.status);
-    if (next.role === "all") params.delete("role");
-    else params.set("role", next.role);
-
-    const search = params.toString();
-    const url = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
-    if (historyMode === "replace") window.history.replaceState(null, "", url);
-    else window.history.pushState(null, "", url);
-  }
 
   const mine = useMemo(() => {
     if (!address) return [];
@@ -125,6 +101,40 @@ export default function HistoryPage() {
       })
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   }, [mine, query, status, role, address]);
+
+  // Virtual scroll for large lists
+  const { startIndex, endIndex } = useVirtualScroll({
+    itemCount: filtered.length,
+    itemHeight: 136, // approximate height of card + gap
+    overscan: 5,
+    scrollElement: scrollContainerRef.current,
+  });
+
+  function updateFilters(
+    next: HistoryFilters,
+    historyMode: "push" | "replace" = "push",
+  ) {
+    if (
+      next.query === filters.query &&
+      next.status === filters.status &&
+      next.role === filters.role
+    ) {
+      return;
+    }
+    setFilters(next);
+    const params = new URLSearchParams(window.location.search);
+    if (next.query) params.set("query", next.query);
+    else params.delete("query");
+    if (next.status === "all") params.delete("status");
+    else params.set("status", next.status);
+    if (next.role === "all") params.delete("role");
+    else params.set("role", next.role);
+
+    const search = params.toString();
+    const url = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
+    if (historyMode === "replace") window.history.replaceState(null, "", url);
+    else window.history.pushState(null, "", url);
+  }
 
   if (!isConfigured()) {
     return <Alert kind="info">The contract isn&apos;t configured yet.</Alert>;
@@ -227,7 +237,11 @@ export default function HistoryPage() {
           aria-label="Loading invoices"
         >
           {[0, 1, 2].map((i) => (
-            <div key={i} className="card h-24 animate-pulse bg-white/5" aria-hidden />
+            <div
+              key={i}
+              className="card h-24 animate-pulse bg-white/5"
+              aria-hidden
+            />
           ))}
         </div>
       ) : mine.length === 0 ? (
@@ -256,8 +270,17 @@ export default function HistoryPage() {
           }
         />
       ) : (
-        <div className="space-y-3">
-          {filtered.map((inv) => {
+        <div
+          ref={scrollContainerRef}
+          className="space-y-3 max-h-[calc(100vh-400px)] overflow-y-auto"
+        >
+          <div
+            style={{
+              height: `${startIndex * 136}px`,
+            }}
+            aria-hidden="true"
+          />
+          {filtered.slice(startIndex, endIndex).map((inv) => {
             const isFreelancer = inv.freelancer === address;
             const counterparty = isFreelancer ? inv.client : inv.freelancer;
             return (
@@ -327,6 +350,12 @@ export default function HistoryPage() {
               </div>
             );
           })}
+          <div
+            style={{
+              height: `${Math.max(0, (filtered.length - endIndex) * 136)}px`,
+            }}
+            aria-hidden="true"
+          />
         </div>
       )}
 
