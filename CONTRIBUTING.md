@@ -34,6 +34,19 @@ trying to solve rather than a specific implementation.
 
 ## Required checks before opening a PR
 
+The fastest way to run everything below is [`just`](https://github.com/casey/just#installation):
+
+```bash
+just check   # fmt-check + clippy + test for contracts, and format-check + lint + test + build for web
+just test    # cargo test + npm test only
+just fmt     # cargo fmt + npm run format (reformats in place)
+```
+
+`just check` mirrors the checks CI runs in `.github/workflows/contract.yml` and
+`.github/workflows/web.yml`. Run `just --list` to see every available recipe.
+The manual, per-project commands below are equivalent if you don't have `just`
+installed.
+
 For contract changes (`contracts/invoice/`):
 
 ```bash
