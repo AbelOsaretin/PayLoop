@@ -33,32 +33,38 @@ Locked design decisions are recorded as
 
 Rust / `soroban-sdk` 27. State is keyed by an enum `DataKey`:
 
-- `Admin`, `DefaultToken`, `NextId` — instance storage set at `initialize`.
+- `Admin`, `DefaultToken`, `NextId` — instance storage set by the constructor at deployment.
 - `Invoice(u64)` — each invoice struct, persistent storage.
 - `History(Address)` — per-freelancer list of invoice ids, persistent.
+- `ClientHistory(Address)` — per-client list of invoice ids, persistent
+  (added in PR #42).
 
 Entry points:
 
 | Function                                                            | Auth       | Effect                                                                                                                                                                                  |
 | ------------------------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize(admin, payment_token)`                                  | admin      | one-time; sets default token, allowlist and id counter; admin can only grow the allowlist afterwards                                                                                    |
+| `__constructor(admin, payment_token)`                               | deployer (deployment transaction) | runs once with deployment; sets default token, allowlist and id counter; admin can only grow the allowlist afterwards                                                                 |
 | `add_allowed_token(admin, token)`                                   | admin      | adds a token to the allowlist (append-only)                                                                                                                                              |
 | `create_invoice(freelancer, client, amount, description, due_date)` | freelancer | default-token variant; rejects non-positive amounts, self-directed invoices, empty descriptions; records a `Pending` invoice, appends to history, emits `InvoiceCreated`, returns id     |
 | `create_invoice_with_token(..., token)`                             | freelancer | same, with an explicit allowlisted token stored on the invoice (`TokenNotAllowed` otherwise)                                                                                            |
 | `fund_invoice(invoice_id)`                                          | client     | pre-checks the client balance (typed `InsufficientBalance` error instead of an opaque token trap), then atomic `token.transfer(client → freelancer)`, marks `Paid`, emits `InvoicePaid` |
 | `release_funds(invoice_id)`                                         | —          | reserved seam for future held-escrow; no-op in the instant-release MVP                                                                                                                  |
 | `get_invoice(id)` / `get_invoice_history(freelancer)`               | — (read)   | reads                                                                                                                                                                                   |
+| `invoice_count()`                                                   | — (read)   | returns the number of invoices created so far                                                                                                                                           |
+| `get_invoice_range(start, limit)`                                   | — (read)   | returns a bounded page of invoices by id                                                                                                                                                |
+| `get_client_history(client)`                                        | — (read)   | reads the per-client list of invoice ids (`ClientHistory`)                                                                                                                              |
 | `default_token_address()` / `get_allowed_tokens()` / `version()`    | — (read)   | metadata                                                                                                                                                                                |
 
-Errors are a typed `contracterror` enum (`NotInitialized`, `AlreadyInitialized`,
+Errors are a typed `contracterror` enum (`NotInitialized`,
 `InvoiceNotFound`, `AlreadyPaid`, `InvalidAmount`, and — appended after the
 v1 testnet deployment, keeping codes 1–5 wire-compatible —
 `InvalidDescription`, `InvalidParties`, `InsufficientBalance`, `TokenNotAllowed`).
+(`AlreadyInitialized` was removed with the `initialize` entrypoint.)
 
-Eighteen unit tests in `contracts/invoice/src/test.rs` cover the
+The unit tests in `contracts/invoice/src/test.rs` cover the
 create→fund→paid loop, history ordering and empty-history, double-funding
 rejection, non-positive amounts, missing invoices, timestamps,
-double-initialize, sequential id allocation, self-directed invoices, empty
+constructor setup and the deployment-hijack scenario, sequential id allocation, self-directed invoices, empty
 descriptions, exact vs. short client balances, and — without `mock_all_auths`
 — the authorization matrix (freelancer auth required to create, client auth
 required to fund, an impostor's auth rejected, no-auth rejections, and the
@@ -81,10 +87,10 @@ Next.js 15 App Router, React 19, TypeScript, Tailwind. Key modules:
 
 - `lib/config.ts` — all network/contract config from `NEXT_PUBLIC_*`, with the
   live testnet deployment baked in as defaults so a clone runs immediately.
-- `lib/wallet.ts` — thin Freighter wrapper; SSR-guarded; signs XDR.
+- `lib/wallet.ts` — wallet facade; SSR-guarded; selects an adapter (Freighter or Stellar Wallets Kit), persists the choice, and signs XDR.
 - `lib/contract.ts` — builds transactions. **Reads** are `simulateTransaction`
   only (never submitted). **Writes** go `prepareTransaction` (simulate + assemble
-  auth/footprint) → Freighter sign → `sendTransaction` → poll `getTransaction`.
+  auth/footprint) → active wallet sign → `sendTransaction` → poll `getTransaction`.
 - `lib/format.ts` — base-unit ↔ human conversion (7-decimal token math in `bigint`).
 - `components/WalletProvider.tsx` — React context; re-hydrates a prior session
   from `localStorage`.
@@ -112,7 +118,7 @@ Next.js 15 App Router, React 19, TypeScript, Tailwind. Key modules:
 
 ## Data flow: the core loop
 
-1. Freelancer connects Freighter, calls `create_invoice` → gets invoice id →
+1. Freelancer connects a supported wallet, calls `create_invoice` → gets invoice id →
    shares `/pay/<id>`.
 2. Client opens the link, connects the wallet named on the invoice, funds it.
    `fund_invoice` moves USDC client→freelancer atomically and marks it `Paid`.
@@ -155,11 +161,13 @@ Next.js 15 App Router, React 19, TypeScript, Tailwind. Key modules:
     tokens = 10,000 USDC @ 7 decimals).
 
   Multiple wallets from one IP share the per-IP limit; one wallet can bypass
-  per-IP limits by using different IPs. The rate limiter interface (`RateLimiter`
-  in `web/lib/rate-limiter.ts`) can be extended with other backends (e.g.,
-  DynamoDB, PostgreSQL) as needed. Untouched premise: the route mints a demo
-  testnet asset and any deployment involving a real asset must still remove or
-  replace it.
+  per-IP limits by using different IPs. To stop distributed scripts, the route
+  also requires a Cloudflare Turnstile token, verified server-side before any
+  rate-limit check or mint. See `docs/adr/0005-faucet-bot-protection.md`.
+  The rate limiter interface (`RateLimiter` in `web/lib/rate-limiter.ts`) can be
+  extended with other backends (e.g., DynamoDB, PostgreSQL) as needed. Untouched
+  premise: the route mints a demo testnet asset and any deployment involving a
+  real asset must still remove or replace it.
 
 - **Read simulation source.** `web/lib/contract.ts` builds read simulations
   over a fixed, well-known funded testnet account (`READ_SOURCE`). It is only
@@ -175,6 +183,11 @@ Next.js 15 App Router, React 19, TypeScript, Tailwind. Key modules:
   the contract and now _verified by tests_ (the `MockAuth` tests in
   `contracts/invoice/src/test.rs` confirm create requires freelancer auth and
   fund requires client auth, with an impostor's auth rejected).
+- Before a prepared transaction is handed to the wallet, `web/lib/verify-transaction.ts`
+  decodes its XDR and asserts the source account, contract id, function name,
+  and arguments (including the invoice id). A mismatch aborts the signature
+  prompt, so a bug or a compromised dependency cannot silently redirect a
+  payment.
 - The UI displays invoice descriptions exactly as recorded on-chain; it does
   not rewrite or soften the raw data (see `humanizeDescription` in
   `web/lib/format.ts`).

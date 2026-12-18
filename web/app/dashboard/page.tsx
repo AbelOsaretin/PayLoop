@@ -1,57 +1,75 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useWallet } from "@/components/WalletProvider";
 import { ConnectPrompt } from "@/components/ConnectPrompt";
-import { InvoiceCard } from "@/components/InvoiceCard";
+import { DashboardInvoiceList } from "@/components/DashboardInvoiceList";
+import { IncomeOverview } from "@/components/IncomeOverview";
+import { ShareMenu } from "@/components/ShareMenu";
 import { Alert, EmptyState, Spinner } from "@/components/ui";
 import {
+  getAllInvoices,
   getInvoiceHistory,
   getTokenBalance,
   type Invoice,
 } from "@/lib/contract";
-import { formatAmount, humanizeDescription } from "@/lib/format";
-import { isConfigured, tokens } from "@/lib/config";
+import {
+  deriveClientInvoices,
+  type ClientInvoiceSummary,
+} from "@/lib/client-invoices";
+import { formatAmount } from "@/lib/format";
+import { config, isConfigured, tokens } from "@/lib/config";
 import { FaucetButton } from "@/components/FaucetButton";
 import { TrustlineButton } from "@/components/TrustlineButton";
 import { TokenAmount } from "@/components/TokenAmount";
-import { useTokenMeta } from "@/lib/use-token-meta";
+import { isOverdue } from "@/lib/invoice-helpers";
+import { useAsyncResource } from "@/lib/use-async-resource";
+
+const NO_INVOICES: Invoice[] = [];
+const NO_BALANCES: Record<string, bigint> = {};
+const NO_CLIENT_SUMMARY: ClientInvoiceSummary = {
+  invoices: [],
+  count: 0,
+  totalOwed: 0n,
+  overdueCount: 0,
+};
 
 export default function DashboardPage() {
   const { address } = useWallet();
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [balances, setBalances] = useState<Record<string, bigint>>({});
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    if (!address) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const hist = await getInvoiceHistory(address);
-      const bals = await Promise.all(
-        tokens.map((t) => getTokenBalance(address, t.id).catch(() => null)),
-      );
-      // Newest first.
-      setInvoices([...hist].reverse());
+  const {
+    data,
+    loading,
+    error,
+    reload: load,
+  } = useAsyncResource(
+    async () => {
+      const [hist, bals, scan] = await Promise.all([
+        getInvoiceHistory(address as string),
+        Promise.all(
+          tokens.map((t) =>
+            getTokenBalance(address as string, t.id).catch(() => null),
+          ),
+        ),
+        getAllInvoices(),
+      ]);
       const next: Record<string, bigint> = {};
       tokens.forEach((t, i) => {
         const value = bals[i];
         if (value !== null) next[t.id] = value;
       });
-      setBalances(next);
-    } catch (e: any) {
-      setError(e?.message ?? "Failed to load your invoices.");
-    } finally {
-      setLoading(false);
-    }
-  }, [address]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+      return {
+        // Newest first.
+        invoices: [...hist].reverse(),
+        balances: next,
+        clientSummary: deriveClientInvoices(scan.invoices, address as string),
+      };
+    },
+    [address],
+    { enabled: Boolean(address), fallbackError: "Failed to load your invoices." },
+  );
+  const invoices = data?.invoices ?? NO_INVOICES;
+  const balances = data?.balances ?? NO_BALANCES;
+  const clientSummary = data?.clientSummary ?? NO_CLIENT_SUMMARY;
 
   if (!isConfigured()) {
     return (
@@ -76,10 +94,7 @@ export default function DashboardPage() {
   const paidTotals = totalsByToken(invoices, "Paid");
   const pendingTotals = totalsByToken(invoices, "Pending");
   const pending = invoices.filter((i) => i.status === "Pending");
-  const nowMs = Date.now();
-  const overdue = pending.filter(
-    (i) => i.dueDate > 0n && i.dueDate * 1000n < BigInt(nowMs),
-  );
+  const overdue = pending.filter((i) => isOverdue(i));
 
   return (
     <div className="space-y-6">
@@ -93,7 +108,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className={`grid gap-4 ${clientSummary.count > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
         <div className="card">
           <p className="text-sm text-slate-400">Wallet balance</p>
           {tokens.map((t) => (
@@ -118,7 +133,24 @@ export default function DashboardPage() {
           <p className="text-sm text-slate-400">Awaiting payment</p>
           <TokenTotals totals={pendingTotals} tone="text-amber-300" />
         </div>
+        {clientSummary.count > 0 && (
+          <div className="card">
+            <p className="text-sm text-slate-400">Invoices to pay</p>
+            <p className="mt-1 text-2xl font-bold text-rose-300">
+              {formatAmount(clientSummary.totalOwed)}{" "}
+              <span className="text-base text-slate-400">{config.tokenSymbol}</span>
+            </p>
+            <p className="text-xs text-slate-400">
+              {clientSummary.count} pending
+              {clientSummary.overdueCount > 0 && (
+                <span className="text-red-300"> · {clientSummary.overdueCount} overdue</span>
+              )}
+            </p>
+          </div>
+        )}
       </div>
+
+      <IncomeOverview invoices={invoices} />
 
       {error && (
         <Alert kind="error">
@@ -137,6 +169,25 @@ export default function DashboardPage() {
         <RemindersCard pending={pending} overdueCount={overdue.length} />
       )}
 
+      {clientSummary.count > 0 && (
+        <section className="space-y-3" aria-labelledby="to-pay-heading">
+          <div>
+            <h2 id="to-pay-heading" className="text-lg font-semibold">
+              Invoices to pay
+            </h2>
+            <p className="text-sm text-slate-400">
+              {clientSummary.count} pending · {formatAmount(clientSummary.totalOwed)}{" "}
+              {config.tokenSymbol} owed
+            </p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {clientSummary.invoices.map((inv) => (
+              <InvoiceCard key={inv.id} invoice={inv} role="client" />
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">Your invoices</h2>
         <button onClick={load} disabled={loading} className="btn-ghost text-xs">
@@ -145,9 +196,14 @@ export default function DashboardPage() {
       </div>
 
       {loading && invoices.length === 0 ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div
+          className="grid gap-4 sm:grid-cols-2"
+          role="status"
+          aria-live="polite"
+          aria-label="Loading your invoices"
+        >
           {[0, 1].map((i) => (
-            <div key={i} className="card h-40 animate-pulse bg-white/5" />
+            <div key={i} className="card h-40 animate-pulse bg-white/5" aria-hidden />
           ))}
         </div>
       ) : invoices.length === 0 ? (
@@ -166,18 +222,13 @@ export default function DashboardPage() {
           }
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
-          {invoices.map((inv) => (
-            <InvoiceCard key={inv.id} invoice={inv} role="freelancer" />
-          ))}
-        </div>
+        <DashboardInvoiceList invoices={invoices} />
       )}
     </div>
   );
 }
 
-// Quick-action card for unpaid invoices: one click copies a reminder message
-// per pending invoice (Level-4 feedback: "payment reminders").
+// Totals are kept per token so invoices in different tokens never get mixed.
 function totalsByToken(invoices: Invoice[], status: Invoice["status"]) {
   const totals = new Map<string, bigint>();
   for (const inv of invoices) {
@@ -208,6 +259,7 @@ function TokenTotals({
   );
 }
 
+// Quick-action card for unpaid invoices: share/copy reminder messages from one menu.
 function RemindersCard({
   pending,
   overdueCount,
@@ -233,42 +285,17 @@ function RemindersCard({
       </div>
       <div className="flex flex-wrap gap-2">
         {pending.map((inv) => (
-          <RemindButton key={inv.id} invoice={inv} />
+          <ShareMenu
+            key={inv.id}
+            invoice={inv}
+            align="left"
+            buttonClassName="btn-ghost text-xs"
+            label={`Remind #${inv.id}`}
+          />
         ))}
       </div>
     </div>
   );
 }
 
-function RemindButton({ invoice }: { invoice: Invoice }) {
-  const [copied, setCopied] = useState(false);
-  const token = useTokenMeta(invoice.token);
 
-  async function remind() {
-    const url =
-      typeof window !== "undefined"
-        ? `${window.location.origin}/pay/${invoice.id}`
-        : `/pay/${invoice.id}`;
-    const text = `Hi! You have an outstanding PayLoop invoice #${invoice.id} for ${formatAmount(
-      invoice.amount,
-      token.decimals,
-    )} ${token.symbol} (${humanizeDescription(invoice.description) || "no description"}). Please pay it here: ${url}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      window.location.href = url;
-    }
-  }
-
-  return (
-    <button
-      onClick={remind}
-      className="btn-ghost text-xs"
-      title="Copy a reminder message to send to your client"
-    >
-      {copied ? "Copied ✓" : `Remind #${invoice.id}`}
-    </button>
-  );
-}

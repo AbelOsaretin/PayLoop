@@ -7,10 +7,26 @@ import { ConnectPrompt } from "@/components/ConnectPrompt";
 import { Alert, Spinner, TxLink } from "@/components/ui";
 import { InvoicePreview } from "@/components/InvoiceDocument";
 import { createInvoice, getAllowedTokenIds } from "@/lib/contract";
+import { TxErrorAlert } from "@/components/TxErrorAlert";
+import { describeError, type ErrorView } from "@/lib/errors";
+import { dueDateError, todayDateInputValue } from "@/lib/invoice-helpers";
+import { errorMessage } from "@/lib/async-resource";
+import {
+  dueDateError,
+  dueDateToUnix,
+  todayDateInputValue,
+} from "@/lib/invoice-helpers";
 import { toBaseUnits } from "@/lib/format";
+import { dueDateError, todayDateInputValue } from "@/lib/invoice-helpers";
 import { config, getTokenConfig, isConfigured, tokens } from "@/lib/config";
 import { useTokenMeta } from "@/lib/use-token-meta";
 import { trackEvent } from "@/lib/analytics";
+import { StrKey } from "@stellar/stellar-sdk";
+import {
+  getSafeSessionStorageItem,
+  removeSafeSessionStorageItem,
+  setSafeSessionStorageItem,
+} from "@/lib/safe-storage";
 import {
   BUILTIN_TEMPLATES,
   deleteCustomTemplate,
@@ -18,32 +34,120 @@ import {
   saveCustomTemplate,
   type InvoiceTemplate,
 } from "@/lib/templates";
+import {
+  deleteSavedClient,
+  loadSavedClients,
+  renameSavedClient,
+  saveClient,
+  type SavedClient,
+} from "@/lib/clients";
+import {
+  FederationError,
+  isFederationAddress,
+  lookupFederationAddress,
+  type FederationRecord,
+} from "@/lib/federation";
 
 type Result = { id: string; hash: string };
+const DRAFT_STORAGE_KEY = "payloop.create.draft";
 
 export default function CreatePage() {
-  const { address } = useWallet();
+  const { address, wrongNetwork } = useWallet();
   const [client, setClient] = useState("");
   const [amount, setAmount] = useState("");
   const [description, setDescription] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const [tokenId, setTokenId] = useState(config.tokenId);
+  const [availableTokens, setAvailableTokens] = useState(() => tokens);
+  const [draftRestored, setDraftRestored] = useState(false);
   // Set after mount so the server-rendered markup and the first client render
   // match (the server's "today" can differ from the user's local date).
   const [today, setToday] = useState("");
   useEffect(() => setToday(todayDateInputValue()), []);
+  useEffect(() => {
+    const raw = getSafeSessionStorageItem(DRAFT_STORAGE_KEY);
+    if (raw) {
+      try {
+        const draft = JSON.parse(raw);
+        if (draft && typeof draft === "object") {
+          if (typeof draft.client === "string") setClient(draft.client);
+          if (typeof draft.amount === "string") setAmount(draft.amount);
+          if (typeof draft.description === "string") {
+            setDescription(draft.description);
+          }
+          if (typeof draft.dueDate === "string") setDueDate(draft.dueDate);
+          if (
+            typeof draft.tokenId === "string" &&
+            tokens.some((item) => item.id === draft.tokenId)
+          ) {
+            setTokenId(draft.tokenId);
+          }
+        }
+      } catch {
+        removeSafeSessionStorageItem(DRAFT_STORAGE_KEY);
+      }
+    }
+    setDraftRestored(true);
+  }, []);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const clientParam = params.get("client");
+    const amountParam = params.get("amount");
+    const descriptionParam = params.get("description");
+
+    if (clientParam && StrKey.isValidEd25519PublicKey(clientParam)) {
+      setClient(clientParam);
+    }
+    const decimals = getTokenConfig(config.tokenId).decimals;
+    if (
+      amountParam &&
+      /^(?:\d+)(?:\.\d+)?$/.test(amountParam) &&
+      Number.isFinite(Number(amountParam)) &&
+      Number(amountParam) > 0 &&
+      (amountParam.split(".")[1]?.length ?? 0) <= decimals
+    ) {
+      setAmount(amountParam);
+    }
+    if (descriptionParam?.trim() && descriptionParam.length <= 120) {
+      setDescription(descriptionParam);
+    }
+  }, []);
+  useEffect(() => {
+    if (!draftRestored) return;
+    const draft = { client, amount, description, dueDate, tokenId };
+    if (client || amount || description || dueDate) {
+      setSafeSessionStorageItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    } else {
+      removeSafeSessionStorageItem(DRAFT_STORAGE_KEY);
+    }
+  }, [draftRestored, client, amount, description, dueDate, tokenId]);
   const [submitting, setSubmitting] = useState(false);
   const [preview, setPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Failure of the create transaction itself (see lib/errors.ts).
+  const [txError, setTxError] = useState<ErrorView | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [customTemplates, setCustomTemplates] = useState<InvoiceTemplate[]>(
     () => loadCustomTemplates(),
   );
   const [templateName, setTemplateName] = useState("");
-  const [tokenId, setTokenId] = useState(config.tokenId);
-  const [availableTokens, setAvailableTokens] = useState(() => tokens);
+  const [savedClients, setSavedClients] = useState<SavedClient[]>([]);
+  const [saveClientAfterCreate, setSaveClientAfterCreate] = useState(false);
+  const [clientNickname, setClientNickname] = useState("");
+  const [manageClients, setManageClients] = useState(false);
+  const [editingAddress, setEditingAddress] = useState<string | null>(null);
+  const [editingNickname, setEditingNickname] = useState("");
+  const [federation, setFederation] = useState<
+    | { status: "idle" }
+    | { status: "resolving"; query: string }
+    | { status: "resolved"; record: FederationRecord }
+    | { status: "error"; query: string; message: string }
+  >({ status: "idle" });
   const token = useTokenMeta(tokenId);
 
   const configured = isConfigured();
+
+  useEffect(() => setSavedClients(loadSavedClients()), []);
 
   useEffect(() => {
     let active = true;
@@ -61,6 +165,9 @@ export default function CreatePage() {
   }, [tokenId]);
 
   function validate(): string | null {
+    if (isFederationAddress(client)) {
+      return "Resolve the federation address and confirm the account first.";
+    }
     if (!client.startsWith("G") || client.length !== 56) {
       return "Enter a valid client Stellar address (starts with G, 56 chars).";
     }
@@ -77,7 +184,55 @@ export default function CreatePage() {
     // Issue #66: an empty due date is fine; a date before today is not.
     const dueErr = dueDateError(dueDate);
     if (dueErr) return dueErr;
+    if (saveClientAfterCreate && !clientNickname.trim()) {
+      return "Enter a nickname for this saved client.";
+    }
     return null;
+  }
+
+  function chooseClient(value: string) {
+    const savedClient = savedClients.find(
+      (saved) =>
+        saved.nickname.toLocaleLowerCase() === value.trim().toLocaleLowerCase(),
+    );
+    setClient(savedClient?.address ?? value.trim());
+    if (savedClient) setClientNickname(savedClient.nickname);
+    setFederation({ status: "idle" });
+  }
+
+  async function resolveFederation() {
+    const query = client;
+    setFederation({ status: "resolving", query });
+    try {
+      const record = await lookupFederationAddress(query);
+      setFederation((current) =>
+        current.status === "resolving" && current.query === query
+          ? { status: "resolved", record }
+          : current,
+      );
+    } catch (e) {
+      const message =
+        e instanceof FederationError
+          ? e.message
+          : "Couldn't resolve that address.";
+      setFederation((current) =>
+        current.status === "resolving" && current.query === query
+          ? { status: "error", query, message }
+          : current,
+      );
+    }
+  }
+
+  function confirmFederation(record: FederationRecord) {
+    setClient(record.accountId);
+    if (!clientNickname.trim()) setClientNickname(record.stellarAddress);
+    setFederation({ status: "idle" });
+  }
+
+  function renameClient(addressToRename: string) {
+    setSavedClients(renameSavedClient(addressToRename, editingNickname));
+    setEditingAddress(null);
+    setEditingNickname("");
   }
 
   function applyTemplate(id: string) {
@@ -111,9 +266,7 @@ export default function CreatePage() {
             token: tokenId,
             amount: toBaseUnits(amount, token.decimals),
             description: description.trim(),
-            dueDate: dueDate
-              ? BigInt(Math.floor(new Date(dueDate).getTime() / 1000))
-              : 0n,
+            dueDate: dueDateToUnix(dueDate),
             status: "Pending" as const,
             createdAt: 0n,
             paidAt: 0n,
@@ -149,10 +302,9 @@ export default function CreatePage() {
     }
     setSubmitting(true);
     setError(null);
+    setTxError(null);
     try {
-      const dueUnix = dueDate
-        ? BigInt(Math.floor(new Date(dueDate).getTime() / 1000))
-        : 0n;
+      const dueUnix = dueDateToUnix(dueDate);
       const res = await createInvoice({
         freelancer: address,
         client,
@@ -163,12 +315,20 @@ export default function CreatePage() {
       });
       setResult(res);
       trackEvent("invoice_created");
+      if (saveClientAfterCreate) {
+        setSavedClients(
+          saveClient({ nickname: clientNickname, address: client }),
+        );
+      }
       setClient("");
       setAmount("");
       setDescription("");
       setDueDate("");
-    } catch (e: any) {
-      setError(e?.message ?? "Failed to create invoice.");
+      setSaveClientAfterCreate(false);
+      setClientNickname("");
+      removeSafeSessionStorageItem(DRAFT_STORAGE_KEY);
+    } catch (e) {
+      setTxError(describeError(e, { contractId: config.contractId }));
     } finally {
       setSubmitting(false);
     }
@@ -213,6 +373,7 @@ export default function CreatePage() {
       )}
 
       {error && <Alert kind="error">{error}</Alert>}
+      {txError && <TxErrorAlert view={txError} />}
 
       {!address ? (
         <ConnectPrompt message="Connect your wallet to create an invoice." />
@@ -261,6 +422,14 @@ export default function CreatePage() {
                   placeholder="Save current as template"
                   value={templateName}
                   onChange={(e) => setTemplateName(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Enter here saves the template; it must not submit the
+                    // invoice form (which would open a signing request).
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      saveTemplate();
+                    }
+                  }}
                   maxLength={40}
                   aria-label="Template name"
                 />
@@ -302,17 +471,179 @@ export default function CreatePage() {
           </div>
 
           <div>
-            <label className="label" htmlFor="client">
-              Client wallet address
-            </label>
+            <div className="flex items-center justify-between gap-3">
+              <label className="label" htmlFor="client">
+                Client wallet address
+              </label>
+              {savedClients.length > 0 && (
+                <button
+                  type="button"
+                  className="text-xs text-brand-200 underline"
+                  aria-expanded={manageClients}
+                  onClick={() => setManageClients((open) => !open)}
+                >
+                  {manageClients ? "Done" : "Manage clients"}
+                </button>
+              )}
+            </div>
             <input
               id="client"
               className="input font-mono text-xs"
-              placeholder="GABC…"
+              placeholder="GABC… or name*example.com"
               value={client}
-              onChange={(e) => setClient(e.target.value.trim())}
+              onChange={(e) => chooseClient(e.target.value)}
               autoComplete="off"
+              list="saved-clients"
             />
+            {isFederationAddress(client) &&
+              federation.status !== "resolved" && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    className="btn btn-ghost px-3 py-1.5 text-xs"
+                    onClick={resolveFederation}
+                    disabled={federation.status === "resolving"}
+                  >
+                    {federation.status === "resolving" ? (
+                      <Spinner />
+                    ) : (
+                      "Resolve address"
+                    )}
+                  </button>
+                  {federation.status === "error" && (
+                    <span role="alert" className="text-red-300">
+                      {federation.message}
+                    </span>
+                  )}
+                </div>
+              )}
+            {federation.status === "resolved" && (
+              <div
+                role="status"
+                className="mt-2 space-y-2 rounded-lg border border-white/10 p-3 text-xs"
+              >
+                <p className="text-slate-400">
+                  {federation.record.stellarAddress} resolves to:
+                </p>
+                <p className="break-all font-mono">
+                  {federation.record.accountId}
+                </p>
+                {federation.record.memo && (
+                  <p className="text-amber-300">
+                    This address expects a memo ({federation.record.memo}),
+                    which PayLoop invoices do not carry.
+                  </p>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    type="button"
+                    className="text-brand-200 underline"
+                    onClick={() => confirmFederation(federation.record)}
+                  >
+                    Use this account
+                  </button>
+                  <button
+                    type="button"
+                    className="text-slate-400 underline"
+                    onClick={() => setFederation({ status: "idle" })}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            <datalist id="saved-clients">
+              {savedClients.map((saved) => (
+                <option
+                  key={saved.address}
+                  value={saved.nickname}
+                  label={saved.address}
+                />
+              ))}
+            </datalist>
+            {manageClients && (
+              <ul className="mt-2 space-y-2">
+                {savedClients.map((saved) => (
+                  <li
+                    key={saved.address}
+                    className="flex flex-wrap items-center gap-2 text-xs"
+                  >
+                    {editingAddress === saved.address ? (
+                      <>
+                        <input
+                          className="input min-w-0 flex-1"
+                          aria-label={`Rename ${saved.nickname}`}
+                          value={editingNickname}
+                          maxLength={40}
+                          onChange={(e) => setEditingNickname(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="text-brand-200 underline"
+                          onClick={() => renameClient(saved.address)}
+                          disabled={!editingNickname.trim()}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="text-slate-400 underline"
+                          onClick={() => setEditingAddress(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium">{saved.nickname}</span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-slate-500">
+                          {saved.address}
+                        </span>
+                        <button
+                          type="button"
+                          className="text-brand-200 underline"
+                          onClick={() => {
+                            setEditingAddress(saved.address);
+                            setEditingNickname(saved.nickname);
+                          }}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          className="text-red-300 underline"
+                          onClick={() =>
+                            setSavedClients(deleteSavedClient(saved.address))
+                          }
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-3 space-y-2">
+              <label className="flex items-center gap-2 text-xs text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={saveClientAfterCreate}
+                  onChange={(e) => setSaveClientAfterCreate(e.target.checked)}
+                />
+                Save this client after creating the invoice
+              </label>
+              {saveClientAfterCreate && (
+                <input
+                  className="input"
+                  placeholder="Client nickname"
+                  value={clientNickname}
+                  onChange={(e) => setClientNickname(e.target.value)}
+                  maxLength={40}
+                  aria-label="Saved client nickname"
+                />
+              )}
+            </div>
           </div>
 
           {availableTokens.length > 1 && (
@@ -402,7 +733,10 @@ export default function CreatePage() {
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || wrongNetwork}
+              title={
+                wrongNetwork ? "Switch Freighter to Testnet first" : undefined
+              }
               className="btn-primary flex-1"
             >
               {submitting ? (
@@ -415,7 +749,7 @@ export default function CreatePage() {
             </button>
           </div>
           <p className="text-center text-xs text-slate-500">
-            You&apos;ll approve one transaction in Freighter to record the
+            You&apos;ll approve one transaction in your wallet to record the
             invoice.
           </p>
         </form>

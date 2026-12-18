@@ -1,8 +1,9 @@
-// Contract interaction layer. Builds, simulates, signs (via Freighter), and
+// Contract interaction layer. Builds, simulates, signs (via the active wallet), and
 // submits Soroban transactions against the PayLoop invoice contract. Read-only
 // calls are simulated and never leave the browser as a real transaction.
 
 import {
+  Account,
   Address,
   Asset,
   BASE_FEE,
@@ -11,12 +12,25 @@ import {
   nativeToScVal,
   Operation,
   scValToNative,
+  Transaction,
   TransactionBuilder,
   xdr,
   rpc,
 } from "@stellar/stellar-sdk";
 import { config, getTokenConfig, tokens } from "./config";
+import { errorMessage } from "./async-resource";
+import { parseTokenBalance } from "./invoice-helpers";
+import { isValidInvoiceId } from "./invoice-helpers";
+import { buildFundInvoiceCall } from "./fund-invoice-call";
 import { signXdr } from "./wallet";
+import { verifyPreparedInvocation } from "./verify-transaction";
+import {
+  failedTransactionError,
+  PayLoopError,
+  submissionError,
+  timeoutError,
+  toPayLoopError,
+} from "./errors";
 import {
   createScanCache,
   scanInvoices,
@@ -41,6 +55,27 @@ export type Invoice = {
   paidAt: bigint;
 };
 
+/** Values that scValToNative may return for the invoice struct's fields. */
+type RawScalar = string | number | bigint | { toString(): string };
+type RawStatus = number | string | { tag?: string };
+
+/** Contract decoding shape. Missing fields fall back to zero/empty values. */
+export type RawInvoice = {
+  id?: RawScalar;
+  freelancer?: RawScalar;
+  client?: RawScalar;
+  token?: RawScalar;
+  amount?: RawScalar;
+  description?: string;
+  due_date?: RawScalar;
+  status?: RawStatus;
+  created_at?: RawScalar;
+  paid_at?: RawScalar;
+};
+
+/** A failed simulation, distinct from transport errors that should propagate. */
+class ContractSimulationError extends Error {}
+
 function server(): rpc.Server {
   return new rpc.Server(config.rpcUrl, {
     allowHttp: config.rpcUrl.startsWith("http://"),
@@ -51,28 +86,34 @@ function contract(): Contract {
   return new Contract(config.contractId);
 }
 
+function toBigInt(value?: RawScalar): bigint {
+  return BigInt(value?.toString() ?? "0");
+}
+
 // Map the contract's raw return (an enum/struct via scValToNative) to Invoice.
-function decodeInvoice(raw: any): Invoice {
+function decodeInvoice(raw: RawInvoice): Invoice {
   // The contract's InvoiceStatus is a #[repr(u32)] enum (Pending = 0, Paid = 1),
   // so scValToNative gives us a plain number. Older/other encodings may surface
   // it as a { tag } object or a string, so handle all three.
   const rawStatus = raw.status;
+  const taggedStatus =
+    typeof rawStatus === "object" && rawStatus !== null
+      ? rawStatus.tag
+      : undefined;
   const isPaid =
-    rawStatus === 1 ||
-    rawStatus === "Paid" ||
-    rawStatus?.tag === "Paid";
+    rawStatus === 1 || rawStatus === "Paid" || taggedStatus === "Paid";
   const status: InvoiceStatus = isPaid ? "Paid" : "Pending";
   return {
     id: raw.id?.toString() ?? "0",
     freelancer: raw.freelancer?.toString?.() ?? String(raw.freelancer),
     client: raw.client?.toString?.() ?? String(raw.client),
     token: raw.token?.toString?.() ?? String(raw.token),
-    amount: BigInt(raw.amount ?? 0),
+    amount: toBigInt(raw.amount),
     description: raw.description ?? "",
-    dueDate: BigInt(raw.due_date ?? 0),
+    dueDate: toBigInt(raw.due_date),
     status,
-    createdAt: BigInt(raw.created_at ?? 0),
-    paidAt: BigInt(raw.paid_at ?? 0),
+    createdAt: toBigInt(raw.created_at),
+    paidAt: toBigInt(raw.paid_at),
   };
 }
 
@@ -81,17 +122,15 @@ function decodeInvoice(raw: any): Invoice {
 async function simulateContractRead(
   contractId: string,
   method: string,
-  args: xdr.ScVal[]
-): Promise<any> {
+  args: xdr.ScVal[],
+): Promise<unknown> {
   const srv = server();
-  const account = await srv.getAccount(READ_SOURCE).catch(() => null);
+  const account = await srv.getAccount(config.readSource).catch(() => null);
   // Fall back to a throwaway account for pure reads if the read-source isn't
   // funded; simulation does not require a real signer.
-  const source =
-    account ??
-    new (await import("@stellar/stellar-sdk")).Account(READ_SOURCE, "0");
+  const source = account ?? new Account(config.readSource, "0");
 
-  const tx = new TransactionBuilder(source as any, {
+  const tx = new TransactionBuilder(source, {
     fee: BASE_FEE,
     networkPassphrase: config.networkPassphrase,
   })
@@ -101,7 +140,7 @@ async function simulateContractRead(
 
   const sim = await srv.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(sim.error);
+    throw new ContractSimulationError(sim.error);
   }
   if (!sim.result?.retval) {
     return null;
@@ -109,7 +148,7 @@ async function simulateContractRead(
   return scValToNative(sim.result.retval);
 }
 
-function simulateRead(method: string, args: xdr.ScVal[]): Promise<any> {
+function simulateRead(method: string, args: xdr.ScVal[]): Promise<unknown> {
   return simulateContractRead(config.contractId, method, args);
 }
 
@@ -119,7 +158,7 @@ function simulateRead(method: string, args: xdr.ScVal[]): Promise<any> {
 const tokenMetadataCache = new Map<string, TokenMetadata>();
 
 export async function getTokenMetadata(
-  tokenId: string = config.tokenId
+  tokenId: string = config.tokenId,
 ): Promise<TokenMetadata> {
   const cached = tokenMetadataCache.get(tokenId);
   if (cached) return cached;
@@ -135,9 +174,10 @@ export async function getTokenMetadata(
     ]);
     meta = {
       symbol: symbol ? String(symbol) : meta.symbol,
-      decimals: decimals === undefined || decimals === null
-        ? meta.decimals
-        : Number(decimals),
+      decimals:
+        decimals === undefined || decimals === null
+          ? meta.decimals
+          : Number(decimals),
     };
     tokenMetadataCache.set(tokenId, meta);
   } catch {
@@ -152,7 +192,7 @@ export async function getAllowedTokenIds(): Promise<string[]> {
   try {
     const raw = await simulateRead("get_allowed_tokens", []);
     if (Array.isArray(raw) && raw.length > 0) {
-      return raw.map((id) => String(id));
+      return (raw as unknown[]).map((id) => String(id));
     }
   } catch {
     // v1 contract: no allowlist entrypoint.
@@ -160,29 +200,33 @@ export async function getAllowedTokenIds(): Promise<string[]> {
   return tokens.map((t) => t.id);
 }
 
-// A well-known funded testnet account used purely as a simulation source for
-// read calls (never signs anything). Falls back gracefully if unfunded.
-const READ_SOURCE =
-  "GBTDIHYJA4OPTDBDRKH5A5PHBSH7QVAEY46V27DCB24SXNRXIQNHSNUM";
-
 export async function getInvoice(id: string): Promise<Invoice | null> {
+  // Ids that can never exist (non-numeric, negative, > u64::MAX) are "not
+  // found" without touching the RPC or throwing from BigInt().
+  if (!isValidInvoiceId(id)) return null;
   try {
     const raw = await simulateRead("get_invoice", [
       nativeToScVal(BigInt(id), { type: "u64" }),
     ]);
-    return raw ? decodeInvoice(raw) : null;
-  } catch (e: any) {
-    if (String(e?.message).includes("InvoiceNotFound")) return null;
-    throw e;
+    return raw ? decodeInvoice(raw as RawInvoice) : null;
+  } catch (e) {
+    if (errorMessage(e, "").includes("InvoiceNotFound")) return null;
+    // The simulation reports the numeric code (`Error(Contract, #3)`), not the
+    // variant name, so also recognise it through the error mapper.
+    const mapped = toPayLoopError(e, { contractId: config.contractId });
+    if (mapped.code === "INVOICE_NOT_FOUND") return null;
+    throw mapped;
   }
 }
 
-export async function getInvoiceHistory(freelancer: string): Promise<Invoice[]> {
+export async function getInvoiceHistory(
+  freelancer: string,
+): Promise<Invoice[]> {
   const raw = await simulateRead("get_invoice_history", [
     new Address(freelancer).toScVal(),
   ]);
   if (!Array.isArray(raw)) return [];
-  return raw.map(decodeInvoice);
+  return (raw as RawInvoice[]).map(decodeInvoice);
 }
 
 // Walks invoice ids from 1 upward until the first gap / not-found, producing a
@@ -193,10 +237,7 @@ export async function getInvoiceHistory(freelancer: string): Promise<Invoice[]> 
 // The result reports RPC failures and a reached cap instead of hiding them,
 // and a short-lived cache keeps History and Activity from scanning twice.
 const SCAN_CACHE_TTL_MS = 30_000;
-const scanCaches = new Map<
-  number,
-  ScanCache<InvoiceScanResult<Invoice>>
->();
+const scanCaches = new Map<number, ScanCache<InvoiceScanResult<Invoice>>>();
 
 function scanCacheFor(max: number): ScanCache<InvoiceScanResult<Invoice>> {
   let cache = scanCaches.get(max);
@@ -207,11 +248,9 @@ function scanCacheFor(max: number): ScanCache<InvoiceScanResult<Invoice>> {
   return cache;
 }
 
-export function getAllInvoices(
-  max = 250
-): Promise<InvoiceScanResult<Invoice>> {
+export function getAllInvoices(max = 250): Promise<InvoiceScanResult<Invoice>> {
   return scanCacheFor(max).get(() =>
-    scanInvoices((id) => getInvoice(String(id)), { max })
+    scanInvoices((id) => getInvoice(String(id)), { max }),
   );
 }
 
@@ -221,74 +260,108 @@ export function clearInvoiceScanCache(): void {
 
 export async function getTokenBalance(
   address: string,
-  tokenId: string = config.tokenId
+  tokenId: string = config.tokenId,
 ): Promise<bigint> {
-  const srv = server();
-  const token = new Contract(tokenId);
-  const source = new (await import("@stellar/stellar-sdk")).Account(
-    READ_SOURCE,
-    "0"
-  );
-  const tx = new TransactionBuilder(source, {
-    fee: BASE_FEE,
-    networkPassphrase: config.networkPassphrase,
-  })
-    .addOperation(token.call("balance", new Address(address).toScVal()))
-    .setTimeout(30)
-    .build();
-  const sim = await srv.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim) || !sim.result?.retval) return 0n;
-  return BigInt(scValToNative(sim.result.retval) ?? 0);
+  // Failures (simulation errors, RPC errors, a missing return value) must
+  // surface to the caller: returning 0n here made the UI show a false
+  // "0 USDC" and an insufficient-balance prompt. Callers show "—" on error.
+  const raw = await simulateContractRead(tokenId, "balance", [
+    new Address(address).toScVal(),
+  ]);
+  return parseTokenBalance(raw);
 }
 
 // --- Write calls (simulate -> prepare -> sign -> submit) ------------------
 
+// How long to wait for a submitted transaction to appear on the ledger before
+// reporting it as unconfirmed (not failed).
+const CONFIRMATION_TIMEOUT_MS = 30_000;
+
 async function invokeSigned(
   sourceAddress: string,
   method: string,
-  args: xdr.ScVal[]
-): Promise<{ hash: string; returnValue: any }> {
+  args: xdr.ScVal[],
+  invoiceId?: string,
+): Promise<{ hash: string; returnValue: unknown }> {
   const srv = server();
-  const account = await srv.getAccount(sourceAddress);
+  const errorContext = { contractId: config.contractId };
 
-  const built = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: config.networkPassphrase,
-  })
-    .addOperation(contract().call(method, ...args))
-    .setTimeout(60)
-    .build();
+  // Stage 1: build, simulate and assemble. Nothing has been signed or sent, so
+  // any failure here is a definite "no transaction" and is mapped to plain text.
+  let prepared: Transaction;
+  try {
+    const account = await srv.getAccount(sourceAddress);
+    const built = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(contract().call(method, ...args))
+      .setTimeout(60)
+      .build();
 
-  // Prepare = simulate + assemble auth/footprint/resource fees.
-  const prepared = await srv.prepareTransaction(built);
-  const signedXdr = await signXdr(prepared.toXDR());
+    // Prepare = simulate + assemble auth/footprint/resource fees.
+    prepared = await srv.prepareTransaction(built);
+  } catch (e) {
+    throw toPayLoopError(e, errorContext);
+  }
+
+  const preparedXdr = prepared.toXDR();
+  verifyPreparedInvocation(preparedXdr, {
+    contractId: config.contractId,
+    functionName: method,
+    sourceAccount: sourceAddress,
+    args,
+    invoiceId,
+  });
+
+  // Stage 2: sign. `signXdr` throws a PayLoopError (e.g. USER_REJECTED).
+  const signedXdr = await signXdr(preparedXdr);
   const signedTx = TransactionBuilder.fromXDR(
     signedXdr,
-    config.networkPassphrase
+    config.networkPassphrase,
   );
+  // Known before submission, so even a lost response can point at the explorer.
+  const hash = signedTx.hash().toString("hex");
 
-  const sent = await srv.sendTransaction(signedTx);
+  // Stage 3: submit. From here on a thrown error does not mean the transaction
+  // was not applied, so it is reported as "unconfirmed", never as "failed".
+  let sent: Awaited<ReturnType<typeof srv.sendTransaction>>;
+  try {
+    sent = await srv.sendTransaction(signedTx);
+  } catch (e) {
+    throw timeoutError(hash, e);
+  }
   if (sent.status === "ERROR") {
-    throw new Error(
-      `Transaction submission failed: ${JSON.stringify(sent.errorResult)}`
-    );
+    throw submissionError(sent.errorResult, hash);
+  }
+  if (sent.status === "TRY_AGAIN_LATER") {
+    throw new PayLoopError("NETWORK_BUSY", { cause: sent, txHash: hash });
   }
 
-  // Poll for confirmation.
-  let getResult = await srv.getTransaction(sent.hash);
+  // Stage 4: poll for confirmation. A poll that keeps coming back NOT_FOUND (or
+  // fails transiently) until the deadline says nothing about the outcome.
   const started = Date.now();
-  while (
-    getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND &&
-    Date.now() - started < 30_000
-  ) {
+  let getResult: rpc.Api.GetTransactionResponse | null = null;
+  let lastError: unknown;
+  while (Date.now() - started < CONFIRMATION_TIMEOUT_MS) {
+    try {
+      getResult = await srv.getTransaction(sent.hash);
+      lastError = undefined;
+      if (getResult.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) break;
+    } catch (e) {
+      lastError = e;
+    }
     await new Promise((r) => setTimeout(r, 1500));
-    getResult = await srv.getTransaction(sent.hash);
   }
 
-  if (getResult.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-    throw new Error(
-      `Transaction did not succeed (status: ${getResult.status}).`
-    );
+  if (
+    !getResult ||
+    getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND
+  ) {
+    throw timeoutError(sent.hash, lastError);
+  }
+  if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
+    throw failedTransactionError(getResult.resultXdr, sent.hash);
   }
 
   const returnValue = getResult.returnValue
@@ -305,9 +378,8 @@ export async function createInvoice(params: {
   dueDate: bigint;
   token?: string;
 }): Promise<{ id: string; hash: string }> {
-  const tokenId = params.token && params.token !== config.tokenId
-    ? params.token
-    : null;
+  const tokenId =
+    params.token && params.token !== config.tokenId ? params.token : null;
   const { hash, returnValue } = await invokeSigned(
     params.freelancer,
     tokenId ? "create_invoice_with_token" : "create_invoice",
@@ -318,18 +390,30 @@ export async function createInvoice(params: {
       nativeToScVal(params.description, { type: "string" }),
       nativeToScVal(params.dueDate, { type: "u64" }),
       ...(tokenId ? [new Address(tokenId).toScVal()] : []),
-    ]
+    ],
   );
-  return { id: returnValue?.toString() ?? "0", hash };
+  return {
+    id:
+      returnValue === null || returnValue === undefined
+        ? "0"
+        : String(returnValue),
+    hash,
+  };
 }
 
 export async function fundInvoice(
-  clientAddress: string,
-  invoiceId: string
+  payerAddress: string,
+  invoiceId: string,
+  thirdParty = false,
 ): Promise<{ hash: string }> {
-  const { hash } = await invokeSigned(clientAddress, "fund_invoice", [
-    nativeToScVal(BigInt(invoiceId), { type: "u64" }),
-  ]);
+  // Default: the named client signs and pays. A different wallet signs the
+  // dedicated entrypoint, which records it as the actual payer on the event.
+  const { method, args } = buildFundInvoiceCall(
+    payerAddress,
+    invoiceId,
+    thirdParty,
+  );
+  const { hash } = await invokeSigned(payerAddress, method, args, invoiceId);
   return { hash };
 }
 
@@ -349,7 +433,7 @@ function horizon(): Horizon.Server {
 // it). The issuer itself implicitly "has" the asset and needs no trustline.
 export async function hasTokenTrustline(
   address: string,
-  tokenId: string = config.tokenId
+  tokenId: string = config.tokenId,
 ): Promise<boolean> {
   const issuer = getTokenConfig(tokenId).issuer;
   if (address === issuer) return true;
@@ -357,7 +441,11 @@ export async function hasTokenTrustline(
   try {
     const account = await horizon().loadAccount(address);
     return account.balances.some(
-      (b: any) => b.asset_code === symbol && b.asset_issuer === issuer
+      (b) =>
+        "asset_code" in b &&
+        b.asset_code === symbol &&
+        "asset_issuer" in b &&
+        b.asset_issuer === issuer,
     );
   } catch {
     // Account not found / network error: treat as no trustline so the UI
@@ -367,10 +455,10 @@ export async function hasTokenTrustline(
 }
 
 // Builds a changeTrust op for the asset behind `tokenId`, signs it via
-// Freighter, and submits through Horizon.
+// the connected wallet, and submits through Horizon.
 export async function establishTokenTrustline(
   address: string,
-  tokenId: string = config.tokenId
+  tokenId: string = config.tokenId,
 ): Promise<{ hash: string }> {
   const { symbol } = await getTokenMetadata(tokenId);
   const h = horizon();
@@ -386,9 +474,9 @@ export async function establishTokenTrustline(
   const signedXdr = await signXdr(tx.toXDR());
   const signedTx = TransactionBuilder.fromXDR(
     signedXdr,
-    config.networkPassphrase
+    config.networkPassphrase,
   );
-  const res = await h.submitTransaction(signedTx as any);
+  const res = await h.submitTransaction(signedTx);
   return { hash: res.hash };
 }
 
@@ -398,7 +486,7 @@ export function hasUsdcTrustline(address: string): Promise<boolean> {
 }
 
 export function establishUsdcTrustline(
-  address: string
+  address: string,
 ): Promise<{ hash: string }> {
   return establishTokenTrustline(address, config.tokenId);
 }

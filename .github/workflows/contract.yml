@@ -8,12 +8,23 @@ on:
     branches: [main]
     paths:
       - "contracts/**"
+      - "scripts/verify-wasm-hash.sh"
+      - "rust-toolchain.toml"
       - ".github/workflows/contract.yml"
   pull_request:
     paths:
       - "contracts/**"
+      - "scripts/verify-wasm-hash.sh"
+      - "rust-toolchain.toml"
       - ".github/workflows/contract.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -24,38 +35,110 @@ jobs:
     name: fmt · clippy · test · build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.98.1
           components: rustfmt, clippy
           targets: wasm32v1-none
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             contracts/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit dependencies
+        run: |
+          # RUSTSEC-2026-0387 (crypto-bigint 0.5.5) comes in through
+          # soroban-env-host's RustCrypto 0.13 stack (k256/p256 -> elliptic-curve
+          # -> crypto-bigint). It is host/test-only code: the wasm artifact is
+          # built against soroban-env-guest and does not link it. There is no
+          # patched 0.5.x and soroban-env-host 30 has not moved to RustCrypto
+          # 0.14 yet, so the advisory is ignored until an upgrade exists.
+          cargo audit --ignore RUSTSEC-2026-0387
+
+      - name: No committed test snapshots
+        run: |
+          tracked="$(git ls-files | grep -E '(^|/)test_snapshots/' || true)"
+          if [ -n "$tracked" ]; then
+            echo "::error::Test snapshots must not be committed (see CONTRIBUTING.md, Test snapshots):"
+            echo "$tracked"
+            exit 1
+          fi
+
+      - name: Install stellar-cli
+        # soroban-sdk only builds contract wasm through the Stellar CLI's build
+        # system (it sets STELLAR_CLI_VERSION and shakes the contract spec), so
+        # the release build below needs the pinned CLI, not a bare cargo build.
+        env:
+          STELLAR_CLI_RELEASE: 30.0.1
+        run: |
+          sudo apt-get install -y --no-install-recommends libdbus-1-3
+          curl -sSL -o stellar-cli.tar.gz \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_RELEASE}/stellar-cli-${STELLAR_CLI_RELEASE}-x86_64-unknown-linux-gnu.tar.gz"
+          tar xzf stellar-cli.tar.gz
+          sudo mv stellar /usr/local/bin/stellar
+          stellar version
 
       - name: Format check
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build optimized wasm
-        run: cargo build --target wasm32v1-none --release
+        run: stellar contract build --locked
+
+      - name: Report wasm size
+        run: |
+          wasm="target/wasm32v1-none/release/payloop_invoice.wasm"
+          bytes="$(wc -c < "$wasm")"
+          budget=131072
+          {
+            echo "### Wasm size"
+            echo ""
+            echo "| Artifact | Bytes | Budget |"
+            echo "| --- | --- | --- |"
+            echo "| \`payloop_invoice.wasm\` | ${bytes} | ${budget} (128 KiB) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "payloop_invoice.wasm: ${bytes} bytes (budget: ${budget} bytes)"
+          if [ "$bytes" -gt "$budget" ]; then
+            echo "::error::Wasm size ${bytes} bytes exceeds the documented ${budget}-byte budget."
+            exit 1
+          fi
+      - name: Calculate wasm SHA-256
+        id: wasm
+        run: |
+          wasm="target/wasm32v1-none/release/payloop_invoice.wasm"
+          sha256="$(sha256sum "$wasm" | awk '{print $1}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          {
+            echo "## PayLoop invoice WASM"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Source commit | \`${GITHUB_SHA}\` |"
+            echo "| SHA-256 | \`${sha256}\` |"
+            echo
+            echo "Compare a local build with the deployed testnet manifest:"
+            echo "\`bash scripts/verify-wasm-hash.sh\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload wasm artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: payloop-invoice-wasm
           path: contracts/target/wasm32v1-none/release/payloop_invoice.wasm

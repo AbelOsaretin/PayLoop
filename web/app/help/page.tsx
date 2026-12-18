@@ -4,9 +4,12 @@ import type { Metadata } from "next";
 // In-app Help/FAQ. Static server component (no wallet needed) with native
 // <details> accordions. Complements the first-run tour; answers the recurring
 // questions from the Level-5 survey ("a more detailed help section").
+//
+// Copy here is the English fallback locale. This page does not import the
+// i18n layer directly, so it builds independently of the locale modules.
 
 export const metadata: Metadata = {
-  title: "Help — PayLoop",
+  title: "Help",
   description:
     "PayLoop help and FAQ: wallet setup, Enable USDC, test funds, creating and paying invoices, history, activity, and withdrawing to Naira.",
 };
@@ -40,11 +43,20 @@ export default function HelpPage() {
       <div>
         <h1 className="text-2xl font-bold">Help & FAQ</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Everything you need to get paid in USDC and cash out in Naira.
-          Stuck? Start with the{" "}
+          Everything you need to get paid in USDC and cash out in Naira. Stuck?
+          Start with the{" "}
           <Link href="/" className="text-brand-300 hover:underline">
             walkthrough
           </Link>
+          . New to Stellar? Follow the{" "}
+          <a
+            href="https://github.com/Yormee-103/PayLoop/blob/main/docs/GETTING_STARTED.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-brand-300 hover:underline"
+          >
+            step-by-step getting started guide
+          </a>
           .
         </p>
       </div>
@@ -56,24 +68,17 @@ export default function HelpPage() {
             q: "What do I need to use PayLoop?",
             a: (
               <>
-                A browser with the{" "}
-                <a
-                  href="https://freighter.app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-brand-300 hover:underline"
-                >
-                  Freighter
-                </a>{" "}
-                Stellar wallet extension installed, switched to Testnet
-                (Settings → Network → Test Net). Your wallet address is your
-                PayLoop account — there&apos;s no separate sign-up.
+                A supported Stellar wallet — Freighter, xBull, Albedo, Lobstr or
+                Hana — switched to Testnet. Browser extensions need to be
+                installed; web wallets such as Albedo work without one. Your
+                wallet address is your PayLoop account — there&apos;s no
+                separate sign-up.
               </>
             ),
           },
           {
             q: "How do I connect my wallet?",
-            a: "Click “Connect wallet” in the top-right of any page and approve in Freighter. The app remembers your connection until you disconnect.",
+            a: "Click “Connect wallet” in the top-right of any page, choose a wallet, and approve the request there. The app remembers your choice until you disconnect.",
           },
           {
             q: "Is this real money?",
@@ -87,7 +92,7 @@ export default function HelpPage() {
         items={[
           {
             q: "What is “Enable USDC” and why is it required?",
-            a: "Enable USDC establishes a trustline so your wallet is allowed to hold USDC. Every wallet must do it once before it can receive a payment (as a freelancer) or pay an invoice (as a client). Without it, payments fail with a trustline error. Open the Dashboard → Enable USDC → approve in Freighter.",
+            a: "Enable USDC establishes a trustline so your wallet is allowed to hold USDC. Every wallet must do it once before it can receive a payment (as a freelancer) or pay an invoice (as a client). Without it, payments fail with a trustline error. Open the Dashboard → Enable USDC → approve in your wallet.",
           },
           {
             q: "How do I get test USDC?",
@@ -105,7 +110,7 @@ export default function HelpPage() {
         items={[
           {
             q: "How do I create an invoice?",
-            a: "New invoice → choose a template or type your own description → enter your client's wallet address and the amount (in USDC) → set an optional due date → preview it → Create invoice → approve one transaction in Freighter. The invoice is recorded on-chain.",
+            a: "New invoice → choose a template or type your own description → enter your client's wallet address and the amount (in USDC) → set an optional due date → preview it → Create invoice → approve one transaction in your wallet. The invoice is recorded on-chain.",
           },
           {
             q: "What are invoice templates?",
@@ -152,8 +157,8 @@ export default function HelpPage() {
             a: "The client's wallet hasn't Enabled USDC. Have them open the Dashboard → Enable USDC → approve, then retry the payment.",
           },
           {
-            q: "Freighter says I'm on the wrong network",
-            a: "Switch Freighter to Testnet (Settings → Network → Test Net). PayLoop currently runs on the Stellar Testnet only.",
+            q: "My wallet says I'm on the wrong network",
+            a: "Switch your wallet to Testnet (for extensions, Settings → Network → Test Net). PayLoop currently runs on the Stellar Testnet only.",
           },
           {
             q: "My balance looks wrong",

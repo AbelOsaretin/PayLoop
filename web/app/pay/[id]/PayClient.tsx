@@ -1,9 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useWallet } from "@/components/WalletProvider";
-import { Alert, Spinner, StatusBadge, TxLink } from "@/components/ui";
+import {
+  Alert,
+  OverdueBadge,
+  Spinner,
+  StatusBadge,
+  TxLink,
+} from "@/components/ui";
+import { AddressChip } from "@/components/AddressChip";
 import { InvoicePreview } from "@/components/InvoiceDocument";
 import { TrustlineButton } from "@/components/TrustlineButton";
 import { FaucetButton } from "@/components/FaucetButton";
@@ -12,8 +19,9 @@ import {
   getInvoice,
   getTokenBalance,
   hasTokenTrustline,
-  type Invoice,
 } from "@/lib/contract";
+import { TxErrorAlert } from "@/components/TxErrorAlert";
+import { describeError, type ErrorView } from "@/lib/errors";
 import {
   formatAmount,
   formatDate,
@@ -21,17 +29,24 @@ import {
   shortAddress,
 } from "@/lib/format";
 import { config, isConfigured } from "@/lib/config";
+import {
+  buildReminderMessage,
+  isInvoiceOwner,
+  isOverdue,
+} from "@/lib/invoice-helpers";
 import { useTokenMeta } from "@/lib/use-token-meta";
 import { trackEvent } from "@/lib/analytics";
+import { useAsyncResource } from "@/lib/use-async-resource";
 
 export default function PayClient({ id }: { id: string }) {
-  const { address, connect, connecting } = useWallet();
-  const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const { address, connect, connecting, wrongNetwork } = useWallet();
   const [balance, setBalance] = useState<bigint | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
   const [paying, setPaying] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Errors from actions on this page (paying, copying). Load errors come from
+  // the hook below.
+  const [actionError, setActionError] = useState<string | null>(null);
+  // Failure of the payment transaction itself (see lib/errors.ts).
+  const [payError, setPayError] = useState<ErrorView | null>(null);
   const [paidHash, setPaidHash] = useState<string | null>(null);
   const [trusted, setTrusted] = useState<boolean | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
@@ -41,28 +56,18 @@ export default function PayClient({ id }: { id: string }) {
   // enabled the trustline, the transfer fails on-chain (Error #13), so we gate
   // the Pay button on this and show a clear message instead.
   const [freelancerReady, setFreelancerReady] = useState<boolean | null>(null);
+  const {
+    data: invoice,
+    loading,
+    error: loadError,
+    reload: load,
+  } = useAsyncResource(() => getInvoice(id), [id], {
+    fallbackError: "Failed to load invoice.",
+  });
+  const error = actionError ?? loadError;
+  // getInvoice resolves to null when the id does not exist.
+  const notFound = invoice === null;
   const token = useTokenMeta(invoice?.token);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const inv = await getInvoice(id);
-      if (!inv) {
-        setNotFound(true);
-      } else {
-        setInvoice(inv);
-      }
-    } catch (e: any) {
-      setError(e?.message ?? "Failed to load invoice.");
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
 
   // Check the freelancer (recipient) can receive this token whenever the
   // invoice loads — the required trustline depends on the invoice's token.
@@ -96,7 +101,7 @@ export default function PayClient({ id }: { id: string }) {
       setCopied(kind);
       setTimeout(() => setCopied(null), 2000);
     } catch {
-      setError(
+      setActionError(
         "Couldn't copy to the clipboard. Copy the address bar link instead.",
       );
     }
@@ -104,24 +109,28 @@ export default function PayClient({ id }: { id: string }) {
 
   async function pay() {
     if (!address || !invoice) return;
-    setError(null);
+    setActionError(null);
+    setPayError(null);
     setPaying(true);
     try {
-      const res = await fundInvoice(address, invoice.id);
+      // A connected wallet other than the named client (and other than the
+      // freelancer who owns the invoice) pays through the third-party path.
+      const thirdParty =
+        address !== invoice.client && !isInvoiceOwner(address, invoice);
+      const res = await fundInvoice(address, invoice.id, thirdParty);
       setPaidHash(res.hash);
       trackEvent("invoice_paid");
       await load();
-    } catch (e: any) {
-      const raw = String(e?.message ?? "");
-      // Translate the most common on-chain failure into plain language.
-      if (raw.includes("trustline entry is missing")) {
+    } catch (e) {
+      const view = describeError(e, { contractId: config.contractId });
+      if (view.code === "TRUSTLINE_MISSING") {
         setFreelancerReady(false);
-        setError(
-          `The freelancer hasn't enabled ${token.symbol} yet, so they can't receive this payment. Ask them to enable it, then try again.`,
-        );
-      } else {
-        setError(raw || "Payment failed.");
+        view.message = `The freelancer hasn't enabled ${token.symbol} yet, so they can't receive this payment. Ask them to enable it, then try again.`;
+      } else if (view.code === "ALREADY_PAID") {
+        // Someone else (or an earlier attempt) already paid; show the new state.
+        await load();
       }
+      setPayError(view);
     } finally {
       setPaying(false);
     }
@@ -162,26 +171,29 @@ export default function PayClient({ id }: { id: string }) {
   // instead of the "wrong wallet" message. Client/anonymous views are unchanged.
   const isOwner = isInvoiceOwner(address, invoice);
   const isPaid = invoice.status === "Paid";
+  const overdue = isOverdue(invoice);
   const payUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}/pay/${invoice.id}`
       : `/pay/${invoice.id}`;
-  const insufficient =
-    balance !== null && balance < invoice.amount && isClient && !isPaid;
+  const insufficient = balance !== null && balance < invoice.amount && !isPaid;
 
   return (
     <div className="mx-auto max-w-lg space-y-6">
       <div className="text-center">
         <h1 className="text-2xl font-bold">Invoice #{invoice.id}</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Payment request from {shortAddress(invoice.freelancer)}
+          Payment request from <AddressChip address={invoice.freelancer} />
         </p>
       </div>
 
       <div className="card space-y-5">
         <div className="flex items-center justify-between">
           <span className="text-sm text-slate-400">Amount due</span>
-          <StatusBadge status={invoice.status} />
+          <span className="flex items-center gap-2">
+            {overdue && <OverdueBadge />}
+            <StatusBadge status={invoice.status} />
+          </span>
         </div>
         <div className="text-center">
           <div className="text-4xl font-bold">
@@ -197,12 +209,22 @@ export default function PayClient({ id }: { id: string }) {
           />
           <Row
             label="From (freelancer)"
-            value={shortAddress(invoice.freelancer)}
-            mono
+            value={<AddressChip address={invoice.freelancer} />}
           />
-          <Row label="To (client)" value={shortAddress(invoice.client)} mono />
+          <Row
+            label="To (client)"
+            value={<AddressChip address={invoice.client} />}
+          />
           {invoice.dueDate > 0n && (
-            <Row label="Due date" value={formatDate(invoice.dueDate)} />
+            <Row
+              label="Due date"
+              value={
+                <span className="flex items-center gap-2">
+                  {formatDate(invoice.dueDate)}
+                  {overdue && <OverdueBadge />}
+                </span>
+              }
+            />
           )}
           {isPaid && <Row label="Paid on" value={formatDate(invoice.paidAt)} />}
         </div>
@@ -255,7 +277,7 @@ export default function PayClient({ id }: { id: string }) {
                       "reminder",
                       buildReminderMessage({
                         id: invoice.id,
-                        amountLabel: `${formatAmount(invoice.amount)} ${config.tokenSymbol}`,
+                        amountLabel: `${formatAmount(invoice.amount, token.decimals)} ${token.symbol}`,
                         description: humanizeDescription(invoice.description),
                         url: payUrl,
                       }),
@@ -280,6 +302,8 @@ export default function PayClient({ id }: { id: string }) {
           </div>
         )}
 
+        {payError && <TxErrorAlert view={payError} />}
+
         {error && (
           <Alert kind="error">
             <span>{error}</span>{" "}
@@ -293,87 +317,99 @@ export default function PayClient({ id }: { id: string }) {
           <>
             {!address ? (
               <button
-                onClick={connect}
+                onClick={openWalletPicker}
                 disabled={connecting}
                 className="btn-primary w-full"
               >
                 {connecting ? "Connecting…" : "Connect wallet to pay"}
               </button>
-            ) : isOwner ? null : !isClient ? (
-              <Alert kind="info">
-                This invoice is addressed to {shortAddress(invoice.client)}.
-                Connect that wallet to pay it.
-              </Alert>
-            ) : trusted === false ? (
-              <TrustlineButton
-                tokenId={invoice.token}
-                onDone={() => setTrusted(true)}
-              />
-            ) : freelancerReady === false ? (
-              <Alert kind="info">
-                <p className="font-semibold">
-                  This freelancer can&apos;t receive {token.symbol} yet.
-                </p>
-                <p className="mt-1">
-                  {shortAddress(invoice.freelancer)} needs to enable{" "}
-                  {token.symbol} before this invoice can be paid. Ask them to
-                  open PayLoop, connect this wallet, and enable the token — then
-                  refresh this page.
-                </p>
-                <button
-                  onClick={() =>
-                    hasTokenTrustline(invoice.freelancer, invoice.token)
-                      .then(setFreelancerReady)
-                      .catch(() => {})
-                  }
-                  className="btn-ghost mt-3 text-sm"
-                >
-                  Re-check
-                </button>
-              </Alert>
-            ) : (
+            ) : isOwner ? null : (
               <>
-                {insufficient && (
+                {!isClient && (
                   <Alert kind="info">
-                    <p>
-                      Your balance is{" "}
-                      {formatAmount(balance ?? 0n, token.decimals)}{" "}
-                      {token.symbol}, but this invoice is for{" "}
-                      {formatAmount(invoice.amount, token.decimals)}{" "}
-                      {token.symbol}.
-                      {invoice.token === config.tokenId
-                        ? " Grab test tokens to continue:"
-                        : ` Grab ${token.symbol} from its issuer to continue:`}
-                    </p>
-                    {invoice.token === config.tokenId && (
-                      <div className="mt-2">
-                        <FaucetButton
-                          onDone={() =>
-                            getTokenBalance(address, invoice.token)
-                              .then(setBalance)
-                              .catch(() => {})
-                          }
-                        />
-                      </div>
-                    )}
+                    This invoice is addressed to{" "}
+                    <AddressChip address={invoice.client} />. You can pay it from{" "}
+                    <AddressChip address={address} /> instead; the payment will
+                    be recorded as coming from your wallet.
                   </Alert>
                 )}
-                <button
-                  onClick={pay}
-                  disabled={paying || insufficient}
-                  className="btn-primary w-full"
-                >
-                  {paying ? (
-                    <>
-                      <Spinner /> Paying…
-                    </>
-                  ) : (
-                    `Pay ${formatAmount(invoice.amount, token.decimals)} ${token.symbol}`
-                  )}
-                </button>
-                <p className="text-center text-xs text-slate-500">
-                  Funds transfer directly to the freelancer on-chain.
-                </p>
+                {trusted === false ? (
+                  <TrustlineButton
+                    tokenId={invoice.token}
+                    onDone={() => setTrusted(true)}
+                  />
+                ) : freelancerReady === false ? (
+                  <Alert kind="info">
+                    <p className="font-semibold">
+                      This freelancer can&apos;t receive {token.symbol} yet.
+                    </p>
+                    <p className="mt-1">
+                      {shortAddress(invoice.freelancer)} needs to enable{" "}
+                      {token.symbol} before this invoice can be paid. Ask them
+                      to open PayLoop, connect this wallet, and enable the token
+                      — then refresh this page.
+                    </p>
+                    <button
+                      onClick={() =>
+                        hasTokenTrustline(invoice.freelancer, invoice.token)
+                          .then(setFreelancerReady)
+                          .catch(() => {})
+                      }
+                      className="btn-ghost mt-3 text-sm"
+                    >
+                      Re-check
+                    </button>
+                  </Alert>
+                ) : (
+                  <>
+                    {insufficient && (
+                      <Alert kind="info">
+                        <p>
+                          Your balance is{" "}
+                          {formatAmount(balance ?? 0n, token.decimals)}{" "}
+                          {token.symbol}, but this invoice is for{" "}
+                          {formatAmount(invoice.amount, token.decimals)}{" "}
+                          {token.symbol}.
+                          {invoice.token === config.tokenId
+                            ? " Grab test tokens to continue:"
+                            : ` Grab ${token.symbol} from its issuer to continue:`}
+                        </p>
+                        {invoice.token === config.tokenId && (
+                          <div className="mt-2">
+                            <FaucetButton
+                              onDone={() =>
+                                getTokenBalance(address, invoice.token)
+                                  .then(setBalance)
+                                  .catch(() => {})
+                              }
+                            />
+                          </div>
+                        )}
+                      </Alert>
+                    )}
+                    <button
+                      onClick={pay}
+                      disabled={paying || insufficient || wrongNetwork}
+                      title={
+                        wrongNetwork
+                          ? "Switch Freighter to Testnet first"
+                          : undefined
+                      }
+                      className="btn-primary w-full"
+                    >
+                      {paying ? (
+                        <>
+                          <Spinner /> Paying…
+                        </>
+                      ) : (
+                        `Pay ${formatAmount(invoice.amount, token.decimals)} ${token.symbol}`
+                      )}
+                    </button>
+                    <p className="text-center text-xs text-slate-500">
+                      Funds transfer directly to the freelancer on-chain.
+                    </p>
+                  </>
+                )}
               </>
             )}
           </>
@@ -397,7 +433,7 @@ function Row({
   mono,
 }: {
   label: string;
-  value: string;
+  value: React.ReactNode;
   mono?: boolean;
 }) {
   return (

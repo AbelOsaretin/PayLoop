@@ -13,7 +13,8 @@
 //! - `double_funding_is_rejected`: Ensures invoices cannot be funded twice (idempotence guard)
 //! - `funding_missing_invoice_errors`: Validates error handling for non-existent invoices
 //! - `rejects_non_positive_amount`: Enforces amount validation (must be > 0)
-//! - `cannot_initialize_twice`: Prevents contract reinitialization after setup
+//! - `constructor_sets_the_same_state_initialize_did`: The constructor writes exactly the state the old `initialize` wrote
+//! - `attacker_cannot_hijack_a_deployment`: A second deployment with the attacker's admin and token is a separate instance; the deployer's instance keeps its own admin and token, and there is no `initialize` entrypoint left to call on it
 //! - `timestamps_are_recorded`: Validates created_at and paid_at ledger timestamps
 //!
 //! ## 2. Authorization Tests (using `MockAuth` without `mock_all_auths`)
@@ -25,6 +26,8 @@
 //! - `create_invoice_rejects_impostor_auth`: An impostor cannot forge an invoice by signing with their key
 //! - `fund_invoice_succeeds_with_client_auth`: Only the named client can fund an invoice (includes nested token.transfer auth)
 //! - `fund_invoice_fails_without_client_auth`: Funding fails without the client's signature; invoice remains Pending
+//! - `fund_invoice_as_payer_*`: A third party can fund with its own signature; missing/impostor/freelancer payers are rejected
+//! - `paid_event_records_actual_payer`: The paid event records the actual payer as a topic
 //!
 //! ## 3. Edge Cases and Pagination Tests
 //!
@@ -35,9 +38,11 @@
 //! - `funding_whole_balance_succeeds_exactly`: Funds succeeds when client balance exactly matches invoice amount
 //! - `funding_short_balance_errors`: Prevents funding when balance is insufficient
 //! - `history_for_unknown_freelancer_is_empty`: Correctly returns empty list for new addresses
-//! - `invoice_count_returns_next_id`: Counter reflects the next invoice ID to be assigned
+//! - `invoice_count_returns_invoice_total`: Counter reflects the number of invoices created
 //! - `get_invoice_range_respects_bounds`: Pagination with start offset and length bounds
 //! - `get_invoice_range_for_unknown_freelancer_is_empty`: Pagination gracefully handles unknown freelancers
+//! - `get_invoice_range_handles_extreme_inputs_without_trapping`: Extreme start/len values return an empty or capped page instead of trapping
+//! - `get_invoice_range_caps_page_size`: Requests above the page cap return at most MAX_PAGE_SIZE invoices
 //! - `get_client_history_tracks_invoices_owed`: Tracks all invoices where an address is the client
 //! - `get_client_history_for_unknown_client_is_empty`: Client history empty for new addresses
 //!
@@ -51,6 +56,10 @@
 //! This pattern is designed to be copied by other Soroban teams building multi-party contracts.
 
 use super::*;
+use proptest::{
+    collection,
+    test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
+};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
     token, vec, Address, Env, Event as _, Map, String, Symbol, Val, Vec,
@@ -59,6 +68,8 @@ use soroban_sdk::{
     testutils::{MockAuth, MockAuthInvoke},
     IntoVal,
 };
+extern crate alloc;
+use alloc::string::ToString;
 
 /// Deploys a token (Stellar Asset Contract) we control, mints `amount` to
 /// `to`, and returns the token address plus its admin client for minting.
@@ -83,9 +94,10 @@ fn setup<'a>() -> Setup<'a> {
     let admin = Address::generate(&env);
     let (token, token_admin) = create_token(&env, &admin);
 
-    let contract_id = env.register(InvoiceContract, ());
+    // Construction runs atomically with registration: the admin and token
+    // are set before any other call can reach the contract.
+    let contract_id = env.register(InvoiceContract, (admin.clone(), token.clone()));
     let contract = InvoiceContractClient::new(&env, &contract_id);
-    contract.initialize(&admin, &token);
 
     Setup {
         env,
@@ -199,10 +211,45 @@ fn rejects_non_positive_amount() {
 }
 
 #[test]
-fn cannot_initialize_twice() {
+fn constructor_sets_the_same_state_initialize_did() {
     let s = setup();
-    let res = s.contract.try_initialize(&s.admin, &s.token);
-    assert_eq!(res, Err(Ok(Error::AlreadyInitialized)));
+    // Exactly the state the old `initialize` wrote: admin, default token,
+    // allowlist seeded with the default token, no invoices created yet.
+    assert_eq!(s.contract.default_token_address(), s.token);
+    let allowed = s.contract.get_allowed_tokens();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed.get(0).unwrap(), s.token);
+    assert_eq!(s.contract.invoice_count(), 0);
+}
+
+#[test]
+fn attacker_cannot_hijack_a_deployment() {
+    let s = setup();
+
+    // The old attack: deploy, then race the deployer to `initialize` the
+    // fresh instance with the attacker's own admin and token. With the
+    // constructor there is no separate initialize step to race — the state
+    // is set inside the deployment itself — and `initialize` no longer
+    // exists as an entrypoint, so there is nothing to call.
+    //
+    // The most an attacker can do is deploy their own separate instance.
+    // That gives them their own contract, never the deployer's.
+    let attacker = Address::generate(&s.env);
+    let (attacker_token, _) = create_token(&s.env, &attacker);
+    let attacker_id = s
+        .env
+        .register(InvoiceContract, (attacker.clone(), attacker_token.clone()));
+    let attacker_contract = InvoiceContractClient::new(&s.env, &attacker_id);
+
+    // The attacker's instance has the attacker's admin and token.
+    assert_eq!(attacker_contract.default_token_address(), attacker_token);
+    // The deployer's instance is untouched: still the deployer's token,
+    // still only that token in the allowlist, still no invoices created.
+    assert_eq!(s.contract.default_token_address(), s.token);
+    let allowed = s.contract.get_allowed_tokens();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed.get(0).unwrap(), s.token);
+    assert_eq!(s.contract.invoice_count(), 0);
 }
 
 #[test]
@@ -251,22 +298,12 @@ fn auth_setup() -> AuthEnv {
     let admin = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token = sac.address();
-    let contract_address = env.register(InvoiceContract, ());
+    // Construction needs no auth: it runs inside the registration itself,
+    // before any other call can reach the contract.
+    let contract_address = env.register(InvoiceContract, (admin.clone(), token.clone()));
     let contract = InvoiceContractClient::new(&env, &contract_address);
     let freelancer = Address::generate(&env);
     let client = Address::generate(&env);
-
-    // initialize requires the admin's auth; grant exactly that invoke.
-    env.mock_auths(&[MockAuth {
-        address: &admin,
-        invoke: &MockAuthInvoke {
-            contract: &contract_address,
-            fn_name: "initialize",
-            args: (admin.clone(), token.clone()).into_val(&env),
-            sub_invokes: &[],
-        },
-    }]);
-    contract.initialize(&admin, &token);
 
     AuthEnv {
         env,
@@ -461,6 +498,149 @@ fn fund_invoice_fails_without_client_auth() {
     assert_eq!(inv.status, InvoiceStatus::Pending);
 }
 
+// Create is not under test in the payer tests, so notarize it with freelancer
+// MockAuth and reuse the resulting id.
+fn create_invoice_with_freelancer_auth(a: &AuthEnv) -> u64 {
+    a.env.mock_auths(&[MockAuth {
+        address: &a.freelancer,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "create_invoice",
+            args: (
+                a.freelancer.clone(),
+                a.client.clone(),
+                1_000_000i128,
+                String::from_str(&a.env, "job"),
+                0u64,
+            )
+                .into_val(&a.env),
+            sub_invokes: &[],
+        },
+    }]);
+    a.contract.create_invoice(
+        &a.freelancer,
+        &a.client,
+        &1_000_000i128,
+        &String::from_str(&a.env, "job"),
+        &0u64,
+    )
+}
+
+#[test]
+fn fund_invoice_as_payer_succeeds_with_payer_auth() {
+    let a = auth_setup();
+    let payer = Address::generate(&a.env);
+    mint_with_admin_auth(&a, &payer, 1_000_000);
+    let id = create_invoice_with_freelancer_auth(&a);
+
+    // Only the payer named on the call may authorize it, and the nested
+    // token.transfer must be from that same payer to the freelancer.
+    a.env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "fund_invoice_as_payer",
+            args: (id, payer.clone()).into_val(&a.env),
+            sub_invokes: &[MockAuthInvoke {
+                contract: &a.token,
+                fn_name: "transfer",
+                args: (payer.clone(), a.freelancer.clone(), 1_000_000i128).into_val(&a.env),
+                sub_invokes: &[],
+            }],
+        },
+    }]);
+    a.contract.fund_invoice_as_payer(&id, &payer);
+
+    let token_client = token::Client::new(&a.env, &a.token);
+    assert_eq!(token_client.balance(&a.freelancer), 1_000_000i128);
+    assert_eq!(token_client.balance(&payer), 0i128);
+    assert_eq!(a.contract.get_invoice(&id).status, InvoiceStatus::Paid);
+}
+
+#[test]
+fn fund_invoice_as_payer_fails_without_payer_auth() {
+    let a = auth_setup();
+    let payer = Address::generate(&a.env);
+    mint_with_admin_auth(&a, &payer, 1_000_000);
+    let id = create_invoice_with_freelancer_auth(&a);
+
+    // No payer auth granted: the require_auth must fail.
+    let res = a.contract.try_fund_invoice_as_payer(&id, &payer);
+    assert!(res.is_err());
+    assert_eq!(a.contract.get_invoice(&id).status, InvoiceStatus::Pending);
+}
+
+#[test]
+fn fund_invoice_as_payer_rejects_impostor_auth() {
+    let a = auth_setup();
+    let payer = Address::generate(&a.env);
+    let impostor = Address::generate(&a.env);
+    mint_with_admin_auth(&a, &impostor, 1_000_000);
+    let id = create_invoice_with_freelancer_auth(&a);
+
+    // The impostor signs as if they were the declared payer. The contract
+    // requires the declared payer's auth, so the call must fail.
+    a.env.mock_auths(&[MockAuth {
+        address: &impostor,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "fund_invoice_as_payer",
+            args: (id, payer.clone()).into_val(&a.env),
+            sub_invokes: &[MockAuthInvoke {
+                contract: &a.token,
+                fn_name: "transfer",
+                args: (payer.clone(), a.freelancer.clone(), 1_000_000i128).into_val(&a.env),
+                sub_invokes: &[],
+            }],
+        },
+    }]);
+    let res = a.contract.try_fund_invoice_as_payer(&id, &payer);
+    assert!(res.is_err());
+    assert_eq!(a.contract.get_invoice(&id).status, InvoiceStatus::Pending);
+}
+
+#[test]
+fn fund_invoice_as_payer_rejects_freelancer_as_payer() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    s.token_admin.mint(&freelancer, &1_000_000i128);
+    let id = invoice_with_id(&s, &freelancer, &client, 1_000_000);
+
+    let res = s.contract.try_fund_invoice_as_payer(&id, &freelancer);
+    assert_eq!(res, Err(Ok(Error::InvalidParties)));
+    assert_eq!(s.contract.get_invoice(&id).status, InvoiceStatus::Pending);
+}
+
+#[test]
+fn paid_event_records_actual_payer() {
+    let s = setup();
+    s.env.ledger().with_mut(|l| l.timestamp = 1_700_000_000);
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    let payer = Address::generate(&s.env);
+    s.token_admin.mint(&payer, &1_000_000i128);
+    let id = invoice_with_id(&s, &freelancer, &client, 1_000_000);
+
+    s.contract.fund_invoice_as_payer(&id, &payer);
+
+    // Filter out the token contract's transfer events; the invoice contract
+    // must publish the named client and the actual payer as separate topics.
+    let events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        events.events(),
+        &[InvoicePaid {
+            freelancer: freelancer.clone(),
+            client: client.clone(),
+            payer: payer.clone(),
+            id,
+            amount: 1_000_000i128,
+            paid_at: 1_700_000_000,
+        }
+        .to_xdr(&s.env, &s.contract.address)],
+    );
+}
+
 // --- Edge case tests -------------------------------------------------------
 
 fn invoice_with_id(s: &Setup, freelancer: &Address, client: &Address, amount: i128) -> u64 {
@@ -471,6 +651,198 @@ fn invoice_with_id(s: &Setup, freelancer: &Address, client: &Address, amount: i1
         &String::from_str(&s.env, "job"),
         &0u64,
     )
+}
+
+// Property tests use fixed ChaCha seeds so their generated cases are identical
+// locally and in CI. Eight cases per property keeps the host-backed Soroban
+// setup fast while varying the amounts, counts, and index assignments.
+const PROPERTY_CASES: u32 = 8;
+
+fn property_runner(seed: u8) -> TestRunner {
+    let config = Config {
+        cases: PROPERTY_CASES,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    TestRunner::new_with_rng(
+        config,
+        TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]),
+    )
+}
+
+fn assert_ids_in_order(invoices: &soroban_sdk::Vec<Invoice>) {
+    for index in 0..invoices.len() {
+        assert_eq!(invoices.get(index).unwrap().id, u64::from(index) + 1);
+    }
+}
+
+#[test]
+fn property_invoice_ids_are_strictly_increasing() {
+    property_runner(1)
+        .run(&collection::vec(1i128..=1_000_000i128, 1..=8), |amounts| {
+            let s = setup();
+            let freelancer = Address::generate(&s.env);
+            let client = Address::generate(&s.env);
+            let mut previous_id = 0;
+
+            for amount in amounts {
+                let id = invoice_with_id(&s, &freelancer, &client, amount);
+                assert!(id > previous_id);
+                previous_id = id;
+            }
+
+            assert_eq!(s.contract.invoice_count(), previous_id);
+            assert_ids_in_order(&s.contract.get_invoice_history(&freelancer));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn property_paid_amount_equals_transferred_amount() {
+    property_runner(2)
+        .run(
+            &(1i128..=1_000_000i128, 0i128..=1_000_000i128),
+            |(amount, extra)| {
+                let s = setup();
+                let freelancer = Address::generate(&s.env);
+                let client = Address::generate(&s.env);
+                s.token_admin.mint(&client, &(amount + extra));
+                let id = invoice_with_id(&s, &freelancer, &client, amount);
+
+                s.contract.fund_invoice(&id);
+
+                let token_client = token::Client::new(&s.env, &s.token);
+                let invoice = s.contract.get_invoice(&id);
+                assert_eq!(invoice.status, InvoiceStatus::Paid);
+                assert_eq!(invoice.amount, amount);
+                assert_eq!(token_client.balance(&freelancer), amount);
+                assert_eq!(token_client.balance(&client), extra);
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn property_paid_invoice_cannot_be_paid_again() {
+    property_runner(3)
+        .run(
+            &(1i128..=1_000_000i128, 0i128..=1_000_000i128),
+            |(amount, extra)| {
+                let s = setup();
+                let freelancer = Address::generate(&s.env);
+                let client = Address::generate(&s.env);
+                s.token_admin.mint(&client, &(amount + extra));
+                let id = invoice_with_id(&s, &freelancer, &client, amount);
+                s.contract.fund_invoice(&id);
+
+                let token_client = token::Client::new(&s.env, &s.token);
+                let freelancer_balance = token_client.balance(&freelancer);
+                let client_balance = token_client.balance(&client);
+                assert_eq!(
+                    s.contract.try_fund_invoice(&id),
+                    Err(Ok(Error::AlreadyPaid))
+                );
+                assert_eq!(token_client.balance(&freelancer), freelancer_balance);
+                assert_eq!(token_client.balance(&client), client_balance);
+                assert_eq!(s.contract.get_invoice(&id).status, InvoiceStatus::Paid);
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn property_freelancer_history_is_consistent() {
+    property_runner(4)
+        .run(
+            &collection::vec((0u8..3, 0u8..3, 1i128..=1_000_000i128), 1..=8),
+            |entries| {
+                let s = setup();
+                let freelancers = [
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                ];
+                let clients = [
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                ];
+                let mut expected_ids: [soroban_sdk::Vec<u64>; 3] =
+                    core::array::from_fn(|_| soroban_sdk::Vec::new(&s.env));
+
+                for (freelancer, client, amount) in entries {
+                    let id = invoice_with_id(
+                        &s,
+                        &freelancers[usize::from(freelancer)],
+                        &clients[usize::from(client)],
+                        amount,
+                    );
+                    expected_ids[usize::from(freelancer)].push_back(id);
+                }
+
+                for (index, freelancer) in freelancers.iter().enumerate() {
+                    let history = s.contract.get_invoice_history(freelancer);
+                    assert_eq!(history.len(), expected_ids[index].len());
+                    for (history_index, expected_id) in expected_ids[index].iter().enumerate() {
+                        assert_eq!(history.get(history_index as u32).unwrap().id, expected_id);
+                    }
+                    for invoice in history.iter() {
+                        assert_eq!(invoice.freelancer, *freelancer);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn property_client_history_is_consistent() {
+    property_runner(5)
+        .run(
+            &collection::vec((0u8..3, 0u8..3, 1i128..=1_000_000i128), 1..=8),
+            |entries| {
+                let s = setup();
+                let freelancers = [
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                ];
+                let clients = [
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                    Address::generate(&s.env),
+                ];
+                let mut expected_ids: [soroban_sdk::Vec<u64>; 3] =
+                    core::array::from_fn(|_| soroban_sdk::Vec::new(&s.env));
+
+                for (freelancer, client, amount) in entries {
+                    let id = invoice_with_id(
+                        &s,
+                        &freelancers[usize::from(freelancer)],
+                        &clients[usize::from(client)],
+                        amount,
+                    );
+                    expected_ids[usize::from(client)].push_back(id);
+                }
+
+                for (index, client) in clients.iter().enumerate() {
+                    let history = s.contract.get_client_history(client);
+                    assert_eq!(history.len(), expected_ids[index].len());
+                    for (history_index, expected_id) in expected_ids[index].iter().enumerate() {
+                        assert_eq!(history.get(history_index as u32).unwrap().id, expected_id);
+                    }
+                    for invoice in history.iter() {
+                        assert_eq!(invoice.client, *client);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
 }
 
 #[test]
@@ -555,22 +927,23 @@ fn history_for_unknown_freelancer_is_empty() {
 // --- Pagination and counter tests -------------------------------------------
 
 #[test]
-fn invoice_count_returns_next_id() {
+fn invoice_count_returns_invoice_total() {
     let s = setup();
     let freelancer = Address::generate(&s.env);
     let client = Address::generate(&s.env);
 
-    // After initialize, count is 1 (next id to be assigned).
+    // After initialize, no invoices exist yet.
+    // After construction, count is 1 (next id to be assigned).
     let count = s.contract.invoice_count();
-    assert_eq!(count, 1);
+    assert_eq!(count, 0);
 
     invoice_with_id(&s, &freelancer, &client, 1_000_000);
     let count = s.contract.invoice_count();
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
 
     invoice_with_id(&s, &freelancer, &client, 2_000_000);
     let count = s.contract.invoice_count();
-    assert_eq!(count, 3);
+    assert_eq!(count, 2);
 }
 
 #[test]
@@ -621,6 +994,66 @@ fn get_invoice_range_for_unknown_freelancer_is_empty() {
 }
 
 #[test]
+fn get_invoice_range_handles_extreme_inputs_without_trapping() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+
+    // Create 3 invoices for the freelancer.
+    for i in 1..=3 {
+        invoice_with_id(&s, &freelancer, &client, 1_000_000i128 * i);
+    }
+
+    // len = 0 returns an empty page.
+    let range = s.contract.get_invoice_range(&freelancer, &0, &0);
+    assert_eq!(range.len(), 0);
+
+    // start past the end returns an empty page.
+    let range = s.contract.get_invoice_range(&freelancer, &4, &2);
+    assert_eq!(range.len(), 0);
+
+    // start = u32::MAX returns an empty page instead of trapping.
+    let range = s.contract.get_invoice_range(&freelancer, &u32::MAX, &2);
+    assert_eq!(range.len(), 0);
+
+    // A very large len is capped and returns all 3 invoices.
+    let range = s.contract.get_invoice_range(&freelancer, &0, &u32::MAX);
+    assert_eq!(range.len(), 3);
+    assert_eq!(range.get(0).unwrap().id, 1);
+    assert_eq!(range.get(2).unwrap().id, 3);
+
+    // start = u32::MAX with len = u32::MAX: the end index would overflow a
+    // 32-bit usize with plain addition; it must return an empty page.
+    let range = s
+        .contract
+        .get_invoice_range(&freelancer, &u32::MAX, &u32::MAX);
+    assert_eq!(range.len(), 0);
+}
+
+#[test]
+fn get_invoice_range_caps_page_size() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+
+    // Create more invoices than the page cap.
+    for i in 1..=55 {
+        invoice_with_id(&s, &freelancer, &client, 1_000_000i128 * i);
+    }
+
+    // A request for 55 invoices is capped at 50.
+    let range = s.contract.get_invoice_range(&freelancer, &0, &55);
+    assert_eq!(range.len(), 50);
+    assert_eq!(range.get(0).unwrap().id, 1);
+    assert_eq!(range.get(49).unwrap().id, 50);
+
+    // The next page picks up where the cap left off.
+    let range = s.contract.get_invoice_range(&freelancer, &50, &55);
+    assert_eq!(range.len(), 5);
+    assert_eq!(range.get(0).unwrap().id, 51);
+}
+
+#[test]
 fn get_client_history_tracks_invoices_owed() {
     let s = setup();
     let freelancer1 = Address::generate(&s.env);
@@ -655,7 +1088,6 @@ fn get_client_history_for_unknown_client_is_empty() {
     let history = s.contract.get_client_history(&stranger);
     assert_eq!(history.len(), 0);
 }
-
 
 // --- Token Allowlist Tests --------------------------------------------------
 //
@@ -732,10 +1164,10 @@ fn create_invoice_with_disallowed_token_fails() {
 fn default_token_always_in_allowlist() {
     let s = setup();
 
-    // After initialization, the default token should be in the allowlist
+    // After construction, the default token should be in the allowlist
     let allowed = s.contract.get_allowed_tokens();
     assert_eq!(allowed.len(), 1);
-    assert_eq!(allowed.get(0).unwrap(), &s.token);
+    assert_eq!(allowed.get(0).unwrap(), s.token);
 }
 
 #[test]

@@ -7,13 +7,6 @@
 **Get paid for freelance work in seconds, not weeks — with a permanent, portable income record.**
 
 PayLoop is an invoicing + escrow dApp built on [Stellar](https://stellar.org)/Soroban. It lets freelancers (built with Nigerian & African freelancers working with foreign clients in mind) create an invoice, share a payment link, and receive **USDC** the moment a client funds it — settling in ~5 seconds for a fraction of a cent, instead of the 2–5 days and 5–8% that PayPal/Payoneer cost. Every paid invoice is a timestamped on-chain record that becomes the freelancer's portable income history.
-Open-source Soroban invoicing and escrow dApp enabling freelancers to receive USDC payments and build verifiable on-chain income records.
-
-Website: https://pay-loop-neon.vercel.app
-
-
-Topics:
-stellar, soroban, rust, usdc, escrow, invoicing, freelancers, web3, payments
 
 ---
 
@@ -21,69 +14,68 @@ stellar, soroban, rust, usdc, escrow, invoicing, freelancers, web3, payments
 
 ```
 create_invoice  →  fund_invoice (client pays, escrow + instant release)  →  Paid, on-chain forever
+                ↘ fund_invoice_as_payer (third party pays on behalf of the client)
 ```
 
 That create → fund → release loop is PayLoop. Everything else is UX around it.
+By default the client named on the invoice must sign. A treasury or agency that
+needs to pay from a different wallet uses `fund_invoice_as_payer`; the on-chain
+event records both the named client and the wallet that actually paid.
 
-**🔗 Live app:** https://pay-loop-neon.vercel.app &nbsp;·&nbsp; **🎬 Demo video:** https://www.loom.com/share/0b08c1208df841ac96ecd61b2b05a7a9
-**🎤 Pitch deck:** [/pitch](https://pay-loop-neon.vercel.app/pitch) (web) ·
-[PayLoop-Pitch-Deck.pptx](docs/pitch/PayLoop-Pitch-Deck.pptx)
+**🔗 Live app:** https://pay-loop-neon.vercel.app &nbsp;·&nbsp; **🎬 Demo video:** https://www.loom.com/share/0b08c1208df841ac96ecd61b2b05a7a9 &nbsp;·&nbsp; **🎤 Pitch deck:** [/pitch](https://pay-loop-neon.vercel.app/pitch) (web) · [PayLoop-Pitch-Deck.pptx](docs/pitch/PayLoop-Pitch-Deck.pptx)
 
 ---
 
-## Level 5 — Blue Belt
+## Quick start
 
-This level is about growth, iteration, and pitching. Everything shipped here is
-driven by the user feedback collected in Level 4.
+### Prerequisites
+- Node.js 20+
+- Rust & `stellar` CLI (`cargo install --locked stellar-cli`)
+- [Freighter Wallet](https://www.freighter.app/) extension
 
-### User growth & usage proof
+### Run locally
 
-- **60 testnet users** onboarded with real wallet transactions — proof log in
-  [docs/USERS.md](docs/USERS.md), live on the
-  [Activity page](https://pay-loop-neon.vercel.app/activity) (unique-wallet +
-  invoice counts, **Export CSV**), and on
-  [stellar.expert](https://stellar.expert/explorer/testnet/contract/CAQVSBNVL7OI66IDTYCR7XL4VJKMSOYGBW5D6SWLTWTINTCQO2OGCSXS).
-- **On-chain activity snapshot (point-in-time, 2026-08-12):**
-  [docs/testnet-traction.csv](docs/testnet-traction.csv) — 42 invoices
-  on-chain, 34 Paid. This is a committed snapshot, not a live figure; for the
-  current on-chain count, see the live
-  [Activity page](https://pay-loop-neon.vercel.app/activity).
+```bash
+# 1. Clone the repository
+git clone https://github.com/Yormee-103/PayLoop.git
+cd PayLoop
 
-### Feedback collection & Excel export
+# 2. Smart contract (optional for web-only dev)
+cd contracts/invoice
+cargo test                    # run unit tests
+stellar contract build        # build the wasm
+cd ../..
 
-- **Feedback collection:** a user survey collecting name, email, wallet
-  address, network, product rating and written feedback.
-- **Raw responses (Google Sheet):**
-  [view-only link](https://docs.google.com/spreadsheets/d/10_oCs3CjUw0oyTaaj1oU0VTFeQ2ZKAFkH-K1sr7s5mQ/edit?gid=195454051#gid=195454051).
-- **Excel export (committed):** [`docs/survey-responses.xlsx`](docs/survey-responses.xlsx)
-  — generated from the form CSV by `python3 scripts/build-excel.py`, with a
-  **Responses** sheet (every user) and a **Summary** sheet (metrics).
+# 3. Web frontend
+cd web
+cp .env.example .env.local     # public testnet defaults are pre-configured
+npm install
+npm run dev
+```
 
-### Product iteration (feedback → shipped, with commits)
+Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-The full traceability table — each user request, the feature that shipped, and
-its commit — is in **[docs/GROWTH.md](docs/GROWTH.md)**. Summary of what shipped:
+See [contracts/DEPLOYMENT.md](contracts/DEPLOYMENT.md) for the full testnet deploy and token setup steps.
 
-- **Invoice history** page with search + status/role filters
-- **Invoice preview** before sending
-- **PDF export** for any invoice (and paid receipts)
-- **Onboarding walkthrough** (first-run tour + navbar "?")
-- **Payment reminders** (one-click copy-to-send)
-- **Dark/light mode** toggle (dark default)
-- **UX polish**: retry on all load errors, stronger buttons, better empty states
-- **Analytics**: activity-page CSV export + live usage stats
+---
 
-### Pitch & demo
+## Features
 
-- **Pitch deck:** web [/pitch](https://pay-loop-neon.vercel.app/pitch) ·
-  downloadable [`PayLoop-Pitch-Deck.pptx`](docs/pitch/PayLoop-Pitch-Deck.pptx)
-  (generated by `python3 scripts/build-pitch.py`).
-- **Demo video:** Level-5 walkthrough covering create → preview → pay → history →
-  activity → withdraw — script in [DEMO.md](DEMO.md).
-
-### Submission checklist
-
-Mapped requirement-by-requirement in [SUBMISSION.md](SUBMISSION.md).
+- Create an invoice on-chain (client, token, amount, description, optional due date).
+- **Preview the invoice** before it goes on-chain, and **export any invoice as PDF**.
+- Share a `/pay/<id>` link; the client funds it in one wallet click.
+- Instant settlement — the invoice's own token moves client→freelancer atomically,
+  marked `Paid`.
+- **Invoice history** page with search + status/role filtering and **payment
+  reminders** (one-click copy-to-send).
+- Freelancer dashboard: invoices, balance, received/pending totals, test-USDC faucet,
+  and an **overdue/pending reminders** card.
+- Public on-chain activity feed with unique-wallet and settled-volume stats +
+  **CSV export**.
+- **Dark/light mode** toggle (dark default) and a **first-run onboarding tour**.
+- Mocked USDC→Naira off-ramp with a documented SEP-24 path.
+- Monitoring (Sentry) + analytics (Vercel) + in-app feedback collection.
+- **Pitch deck** live at [/pitch](https://pay-loop-neon.vercel.app/pitch).
 
 ---
 
@@ -95,6 +87,8 @@ Mapped requirement-by-requirement in [SUBMISSION.md](SUBMISSION.md).
 | **Cost** | 3–5% fee + 5–8% FX markup | fractions of a cent network fee |
 | **Income trail** | scattered bank alerts, WhatsApp | tamper-proof on-chain invoice history |
 | **Compliance** | you become a money transmitter | anchors handle the regulated fiat on/off-ramp |
+
+---
 
 ## Architecture
 
@@ -111,27 +105,32 @@ Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Contract-level integr
 
 - **The contract is the only database.** Invoice state lives in two persistent
   storage keys per freelancer (`Invoice(id)` records and a per-freelancer
-  `History` index) plus three instance keys set once at `initialize` (admin,
+  `History` index) plus three instance keys set once by the constructor at deployment (admin,
   default token, id counter). There is no application backend holding state.
 - **Two-state lifecycle:** `Pending → Paid`, transitioned atomically inside
-  `fund_invoice` together with the client→freelancer token transfer (instant
+  `fund_invoice` (client pays) or `fund_invoice_as_payer` (authorized third
+  party pays) together with the payer→freelancer token transfer (instant
   release — the contract never custodies funds). Double payment is impossible
-  (`AlreadyPaid`), and a short client balance fails with a typed
+  (`AlreadyPaid`), and a short payer balance fails with a typed
   `InsufficientBalance` error instead of an opaque token trap.
 - **Authorization is minimal and verified:** only the freelancer being credited
-  can create their invoice, only the named client can fund it, and no admin
-  power exists after one-time initialization. Authorization enforcement is
-  covered by `MockAuth` tests (impostor and no-auth rejections).
-- **Events for indexers:** `InvoiceCreated` and `InvoicePaid` emit
-  freelancer/client as topics, so off-chain indexers can watch addresses
-  directly instead of scanning invoices.
+  can create their invoice, only the named client can fund it through the
+  default entrypoint, and an authorized third party can fund it through the
+  dedicated entrypoint. No admin power exists after one-time initialization.
+  Authorization enforcement is covered by `MockAuth` tests (impostor and
+  no-auth rejections for both funding paths).
+- **Events for indexers:** `InvoiceCreated` emits freelancer/client as topics;
+  `InvoicePaid` additionally emits the actual payer, so off-chain indexers can
+  watch addresses directly instead of scanning invoices.
+
+---
 
 ## What PayLoop contributes to the Stellar ecosystem
 
 Ecosystem relevance beyond the product itself:
 
 1. **A reusable, multi-token invoice/escrow contract.** A default payment token
-   is chosen at `initialize`, extra tokens can be allowlisted and chosen per
+   is chosen at deployment (constructor argument), extra tokens can be allowlisted and chosen per
    invoice, invoices store the token they were created with, and the
    instant-release escrow pattern is documented for reuse —
    [contracts/invoice/README.md](contracts/invoice/README.md) ships the
@@ -159,23 +158,7 @@ activity feed (correct long-term primitive would be the contract events), and
 the unbounded growth of the per-freelancer history read — all in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the contract README.
 
-## Features
-
-- Create an invoice on-chain (client, token, amount, description, optional due date).
-- **Preview the invoice** before it goes on-chain, and **export any invoice as PDF**.
-- Share a `/pay/<id>` link; the client funds it in one wallet click.
-- Instant settlement — the invoice's own token moves client→freelancer atomically,
-  marked `Paid`.
-- **Invoice history** page with search + status/role filtering and **payment
-  reminders** (one-click copy-to-send).
-- Freelancer dashboard: invoices, balance, received/pending totals, test-USDC faucet,
-  and an **overdue/pending reminders** card.
-- Public on-chain activity feed with unique-wallet and settled-volume stats +
-  **CSV export**.
-- **Dark/light mode** toggle (dark default) and a **first-run onboarding tour**.
-- Mocked USDC→Naira off-ramp with a documented SEP-24 path.
-- Monitoring (Sentry) + analytics (Vercel) + in-app feedback collection.
-- **Pitch deck** live at [/pitch](https://pay-loop-neon.vercel.app/pitch).
+---
 
 ## Deployment
 
@@ -215,56 +198,7 @@ GitHub Actions runs on every push and pull request
 | [`web.yml`](.github/workflows/web.yml) | **Web CI** — `npm ci`, `npm run lint`, `npm run build` |
 | [`deploy.yml`](.github/workflows/deploy.yml) | **CD** — Vercel production deploy on push to `main` (via the Vercel CLI when `VERCEL_*` secrets are set; Vercel's native Git integration otherwise) |
 
-## Screenshots & demo
-
-The four proof-critical shots:
-
-| | |
-| --- | --- |
-| **Dashboard** (balance, invoices, faucet, reminders) | **Payment — paid** (explorer tx link) |
-| ![Dashboard](docs/screenshots/dashboard.png) | ![Payment paid](docs/screenshots/pay.png) |
-| **On-chain activity** (unique-wallet stats, proof of interactions) | **Create invoice** (templates + preview) |
-| ![Activity](docs/screenshots/activity.png) | ![Create invoice with templates](docs/screenshots/create.png) |
-
-The full index (landing, preview, history, feedback, tour, mobile, analytics,
-monitoring, light theme) is the **single canonical list** maintained in
-[docs/screenshots/README.md](docs/screenshots/README.md) — see also
-[docs/GROWTH.md](docs/GROWTH.md) for the full feedback → shipped trace.
-
-**Watch the 🎬 [demo video](https://www.loom.com/share/0b08c1208df841ac96ecd61b2b05a7a9)** for the full create → pay → on-chain loop. The demo-video script, onboarding
-steps, and how to capture proof of wallet interactions are in [DEMO.md](DEMO.md).
-The user-feedback summary (60 responses, avg 5.2/6) is in
-[docs/FEEDBACK.md](docs/FEEDBACK.md), collected via a user survey —
-[raw responses (Google Sheet)](https://docs.google.com/spreadsheets/d/10_oCs3CjUw0oyTaaj1oU0VTFeQ2ZKAFkH-K1sr7s5mQ/edit?gid=195454051#gid=195454051).
-
-## Submission (Level 5 — Blue Belt)
-
-- **Requirement-by-requirement checklist:** [SUBMISSION.md](SUBMISSION.md)
-- **Proof of 60 user wallet interactions:** [docs/USERS.md](docs/USERS.md) +
-  the live [Activity page](https://pay-loop-neon.vercel.app/activity)
-- **User feedback iteration summary:** [docs/FEEDBACK.md](docs/FEEDBACK.md) +
-  [docs/GROWTH.md](docs/GROWTH.md)
-- **Growth & onboarding plan:** [docs/GROWTH.md](docs/GROWTH.md)
-- **Excel export of survey responses:** [`docs/survey-responses.xlsx`](docs/survey-responses.xlsx)
-
-## Local development
-
-Prerequisites: Node 20+, Rust + `stellar` CLI (`cargo install --locked stellar-cli`).
-
-```bash
-# Contract
-cd contracts/invoice
-cargo test                    # run unit tests
-stellar contract build        # build the wasm
-
-# Web
-cd web
-cp .env.example .env.local     # fill in contract + token addresses
-npm install
-npm run dev
-```
-
-See [contracts/DEPLOYMENT.md](contracts/DEPLOYMENT.md) for the full testnet deploy + token setup steps.
+---
 
 ## Repository layout
 
@@ -289,6 +223,7 @@ PayLoop/
 │   ├── FEEDBACK.md            User-feedback summary
 │   ├── GROWTH.md              Feedback→shipped table + next-phase plan
 │   ├── USERS.md               60-user proof log
+│   ├── submission.md          Level 5 Blue Belt submission evidence & screenshots
 │   ├── survey-responses.csv   Google Form CSV export
 │   ├── survey-responses.xlsx  Generated Excel export (Responses + Summary)
 │   ├── testnet-traction.csv   On-chain invoice activity snapshot
@@ -297,13 +232,32 @@ PayLoop/
 ├── CONTRIBUTING.md            How to report bugs and submit PRs
 ├── AUDIT.md                   Maintainer-criteria audit + remediation trace
 ├── DEMO.md                    Demo-video + user-onboarding checklist
+├── SUBMISSION.md              Level 5 requirement-by-requirement checklist
 └── README.md
 ```
+
+---
+
+## Submission & evidence (Level 5 — Blue Belt)
+
+Submission evidence, metrics, survey data, screenshots, and evaluation artifacts are organized under `docs/`:
+
+- **Complete submission evidence & screenshots:** [docs/submission.md](docs/submission.md)
+- **Requirement-by-requirement checklist:** [SUBMISSION.md](SUBMISSION.md)
+- **Proof of 60 user wallet interactions:** [docs/USERS.md](docs/USERS.md) + live [Activity page](https://pay-loop-neon.vercel.app/activity)
+- **User feedback iteration summary:** [docs/FEEDBACK.md](docs/FEEDBACK.md) + [docs/GROWTH.md](docs/GROWTH.md)
+- **Excel export of survey responses:** [`docs/survey-responses.xlsx`](docs/survey-responses.xlsx)
+- **Pitch deck:** [/pitch](https://pay-loop-neon.vercel.app/pitch) · [`docs/pitch/PayLoop-Pitch-Deck.pptx`](docs/pitch/PayLoop-Pitch-Deck.pptx)
+- **Demo video:** [Loom walkthrough](https://www.loom.com/share/0b08c1208df841ac96ecd61b2b05a7a9) · script in [DEMO.md](DEMO.md)
+
+---
 
 ## Roadmap
 
 - **MVP (this):** single invoice, shareable pay link, instant release on fund, on-chain history.
 - **Next:** live USDC↔Naira anchor off-ramp, milestone-based escrow (deposit + final), on-chain reputation score, recurring/retainer invoices, agency batch payouts.
+
+---
 
 ## Contributing & license
 
