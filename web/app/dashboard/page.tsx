@@ -18,17 +18,21 @@ import {
   deriveClientInvoices,
   type ClientInvoiceSummary,
 } from "@/lib/client-invoices";
-import { formatAmount } from "@/lib/format";
+import { formatAmount, formatDate } from "@/lib/format";
 import { config, isConfigured, tokens } from "@/lib/config";
 import { FaucetButton } from "@/components/FaucetButton";
 import { TrustlineButton } from "@/components/TrustlineButton";
 import { TokenAmount } from "@/components/TokenAmount";
-import { isOverdue } from "@/lib/invoice-helpers";
-import { useAsyncResource } from "@/lib/use-async-resource";
+import { InvoiceCard } from "@/components/InvoiceCard";
+import { buildReminder, buildEmailUrl } from "@/lib/reminders";
+import { useTokenMeta } from "@/lib/use-token-meta";
 import {
-  readDashboardCache,
-  writeDashboardCache,
-} from "@/lib/dashboard-cache";
+  isOverdue,
+  isInvoiceOwner,
+  selectNeedsAttention,
+} from "@/lib/invoice-helpers";
+import { useAsyncResource } from "@/lib/use-async-resource";
+import { readDashboardCache, writeDashboardCache } from "@/lib/dashboard-cache";
 
 type DashboardData = {
   owner: string;
@@ -78,7 +82,10 @@ export default function DashboardPage() {
       };
     },
     [address],
-    { enabled: Boolean(address), fallbackError: "Failed to load your invoices." },
+    {
+      enabled: Boolean(address),
+      fallbackError: "Failed to load your invoices.",
+    },
   );
   // The resource keeps old data across a wallet switch, so match the owner.
   const fresh = data && data.owner === address ? data : undefined;
@@ -118,7 +125,12 @@ export default function DashboardPage() {
   const paidTotals = totalsByToken(invoices, "Paid");
   const pendingTotals = totalsByToken(invoices, "Pending");
   const pending = invoices.filter((i) => i.status === "Pending");
-  const overdue = pending.filter((i) => isOverdue(i));
+  const now = new Date();
+  const overdue = pending.filter((i) => isOverdue(i, now.getTime()));
+  const needsAttention = selectNeedsAttention(
+    invoices.filter((i) => isInvoiceOwner(address, i)),
+    now,
+  );
 
   return (
     <div className="space-y-6">
@@ -132,7 +144,9 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <div className={`grid gap-4 ${clientSummary.count > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+      <div
+        className={`grid gap-4 ${clientSummary.count > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}
+      >
         <div className="card">
           <p className="text-sm text-slate-400">Wallet balance</p>
           {tokens.map((t) => (
@@ -162,12 +176,17 @@ export default function DashboardPage() {
             <p className="text-sm text-slate-400">Invoices to pay</p>
             <p className="mt-1 text-2xl font-bold text-rose-300">
               {formatAmount(clientSummary.totalOwed)}{" "}
-              <span className="text-base text-slate-400">{config.tokenSymbol}</span>
+              <span className="text-base text-slate-400">
+                {config.tokenSymbol}
+              </span>
             </p>
             <p className="text-xs text-slate-400">
               {clientSummary.count} pending
               {clientSummary.overdueCount > 0 && (
-                <span className="text-red-300"> · {clientSummary.overdueCount} overdue</span>
+                <span className="text-red-300">
+                  {" "}
+                  · {clientSummary.overdueCount} overdue
+                </span>
               )}
             </p>
           </div>
@@ -180,6 +199,23 @@ export default function DashboardPage() {
             ? "Showing saved data, updating…"
             : "Showing saved data. It may be out of date."}
         </p>
+      )}
+
+      {needsAttention.length > 0 && (
+        <section className="card space-y-3" aria-labelledby="needs-attention">
+          <h2 id="needs-attention" className="text-lg font-semibold">
+            Needs attention
+          </h2>
+          <ul className="space-y-3">
+            {needsAttention.map((invoice) => (
+              <AttentionInvoice
+                key={invoice.id}
+                invoice={invoice}
+                overdue={isOverdue(invoice, now.getTime())}
+              />
+            ))}
+          </ul>
+        </section>
       )}
 
       <IncomeOverview invoices={invoices} />
@@ -208,8 +244,8 @@ export default function DashboardPage() {
               Invoices to pay
             </h2>
             <p className="text-sm text-slate-400">
-              {clientSummary.count} pending · {formatAmount(clientSummary.totalOwed)}{" "}
-              {config.tokenSymbol} owed
+              {clientSummary.count} pending ·{" "}
+              {formatAmount(clientSummary.totalOwed)} {config.tokenSymbol} owed
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -235,7 +271,11 @@ export default function DashboardPage() {
           aria-label="Loading your invoices"
         >
           {[0, 1].map((i) => (
-            <div key={i} className="card h-40 animate-pulse bg-white/5" aria-hidden />
+            <div
+              key={i}
+              className="card h-40 animate-pulse bg-white/5"
+              aria-hidden
+            />
           ))}
         </div>
       ) : invoices.length === 0 ? (
@@ -330,4 +370,41 @@ function RemindersCard({
   );
 }
 
-
+function AttentionInvoice({
+  invoice,
+  overdue,
+}: {
+  invoice: Invoice;
+  overdue: boolean;
+}) {
+  const token = useTokenMeta(invoice.token);
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <Link className="underline" href={`/pay/${invoice.id}`}>
+          Invoice #{invoice.id}
+        </Link>
+        <p
+          className={
+            overdue ? "text-sm text-red-300" : "text-sm text-slate-400"
+          }
+        >
+          {overdue ? "Overdue" : "Due soon"} · {formatDate(invoice.dueDate)}
+        </p>
+      </div>
+      <a
+        className="btn-ghost text-xs"
+        href={buildEmailUrl(invoice, buildReminder(invoice, "", token))}
+        onClick={(event) => {
+          event.currentTarget.href = buildEmailUrl(
+            invoice,
+            buildReminder(invoice, window.location.origin, token),
+          );
+        }}
+        aria-label={`Email reminder for invoice #${invoice.id}`}
+      >
+        Email reminder
+      </a>
+    </li>
+  );
+}

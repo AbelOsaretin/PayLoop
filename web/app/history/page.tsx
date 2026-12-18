@@ -21,8 +21,10 @@ import { useInvoiceScan } from "@/lib/use-invoice-scan";
 import { formatAmount, formatDate, humanizeDescription } from "@/lib/format";
 import { getTokenConfig, isConfigured } from "@/lib/config";
 import { TokenAmount } from "@/components/TokenAmount";
-import { fromBaseUnits } from "@/lib/format";
+import { fromBaseUnits, shortAddress } from "@/lib/format";
 import { buildCreateInvoiceUrl } from "@/lib/invoice-helpers";
+import { loadSavedClients } from "@/lib/clients";
+import { groupInvoicesByClient } from "@/lib/stats";
 import { useVirtualScroll } from "@/lib/use-virtual-scroll";
 
 // Filter values. "all" means "no filtering on this dimension".
@@ -73,6 +75,7 @@ export default function HistoryPage() {
     loading,
     retry: load,
   } = useInvoiceScan();
+  const [byClient, setByClient] = useState(false);
   const [filters, setFilters] = useState<HistoryFilters>(DEFAULT_FILTERS);
   const { query, status, role } = filters;
   // Invoice currently shown in the PDF preview dialog (null = closed).
@@ -223,6 +226,29 @@ export default function HistoryPage() {
         </Link>
       </div>
 
+      <div
+        role="group"
+        aria-label="Invoice history view"
+        className="flex gap-2"
+      >
+        <button
+          type="button"
+          className={!byClient ? "btn-primary" : "btn-ghost"}
+          aria-pressed={!byClient}
+          onClick={() => setByClient(false)}
+        >
+          Invoice list
+        </button>
+        <button
+          type="button"
+          className={byClient ? "btn-primary" : "btn-ghost"}
+          aria-pressed={byClient}
+          onClick={() => setByClient(true)}
+        >
+          By client
+        </button>
+      </div>
+
       {/* Toolbar: search box, status/role toggle groups, refresh */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <input
@@ -343,6 +369,7 @@ export default function HistoryPage() {
         // watches this element's scroll position.
         <div
           ref={scrollContainerRef}
+          hidden={byClient}
           className="space-y-3 max-h-[calc(100vh-400px)] overflow-y-auto"
         >
           {/* Top spacer: stands in for all rows above the rendered window so
@@ -443,6 +470,8 @@ export default function HistoryPage() {
         </div>
       )}
 
+      {byClient && filtered.length > 0 && <ClientGroups invoices={filtered} />}
+
       {/* PDF preview dialog. confirmLabel is empty so it acts as a read-only
           preview with no confirm button. */}
       <InvoicePreview
@@ -453,4 +482,42 @@ export default function HistoryPage() {
       />
     </div>
   );
+}
+
+function ClientGroups({ invoices }: { invoices: Invoice[] }) {
+  const nicknames = new Map(
+    loadSavedClients().map(({ address, nickname }) => [address, nickname]),
+  );
+  const groups = [...groupInvoicesByClient(invoices)].map(
+    ([client, totals]) => (
+      <section key={client} className="card space-y-3">
+        <h2 title={client} className="font-semibold break-words">
+          {nicknames.get(client) ?? shortAddress(client)}
+        </h2>
+        {[...totals].map(([tokenId, amounts]) => (
+          <dl key={tokenId} className="grid gap-2 text-sm sm:grid-cols-3">
+            <div>
+              <dt>Paid</dt>
+              <dd>
+                <TokenAmount amount={amounts.paid} tokenId={tokenId} />
+              </dd>
+            </div>
+            <div>
+              <dt>Pending</dt>
+              <dd>
+                <TokenAmount amount={amounts.pending} tokenId={tokenId} />
+              </dd>
+            </div>
+            <div>
+              <dt>Overdue</dt>
+              <dd>
+                <TokenAmount amount={amounts.overdue} tokenId={tokenId} />
+              </dd>
+            </div>
+          </dl>
+        ))}
+      </section>
+    ),
+  );
+  return <div className="space-y-3">{groups}</div>;
 }

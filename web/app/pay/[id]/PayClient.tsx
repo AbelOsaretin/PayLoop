@@ -1,5 +1,7 @@
 "use client";
 
+import { buildInvoiceCalendar } from "@/lib/invoice-calendar";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useWallet } from "@/components/WalletProvider";
@@ -229,6 +231,29 @@ export default function PayClient({ id }: { id: string }) {
           {isPaid && <Row label="Paid on" value={formatDate(invoice.paidAt)} />}
         </div>
 
+        {invoice.dueDate > 0n && !isPaid && !paidHash && (
+          <button
+            type="button"
+            className="btn-ghost text-sm"
+            onClick={() => {
+              const paymentUrl = new URL(
+                "/pay/" + invoice.id,
+                window.location.origin,
+              ).href;
+              const calendar = buildInvoiceCalendar(invoice, paymentUrl);
+              if (!calendar) return;
+              const link = document.createElement("a");
+              link.href =
+                "data:text/calendar;charset=utf-8," +
+                encodeURIComponent(calendar);
+              link.download = "PayLoop-Invoice-" + invoice.id + ".ics";
+              link.click();
+            }}
+          >
+            Add due date to calendar
+          </button>
+        )}
+
         {(paidHash || isPaid) && (
           <Alert kind="success">
             <p className="font-semibold">Payment complete 🎉</p>
@@ -328,9 +353,9 @@ export default function PayClient({ id }: { id: string }) {
                 {!isClient && (
                   <Alert kind="info">
                     This invoice is addressed to{" "}
-                    <AddressChip address={invoice.client} />. You can pay it from{" "}
-                    <AddressChip address={address} /> instead; the payment will
-                    be recorded as coming from your wallet.
+                    <AddressChip address={invoice.client} />. You can pay it
+                    from <AddressChip address={address} /> instead; the payment
+                    will be recorded as coming from your wallet.
                   </Alert>
                 )}
                 {trusted === false ? (
