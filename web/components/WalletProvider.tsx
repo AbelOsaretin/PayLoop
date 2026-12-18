@@ -16,6 +16,7 @@ import {
   type WalletChange,
   type WalletSnapshot,
 } from "@/lib/wallet-state";
+import { clearDashboardCache } from "@/lib/dashboard-cache";
 
 type WalletContextValue = WalletSnapshot & {
   connecting: boolean;
@@ -56,7 +57,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const markConnected = useCallback((connected: boolean) => {
     try {
       if (connected) localStorage.setItem(STORAGE_KEY, "1");
-      else localStorage.removeItem(STORAGE_KEY);
+      else {
+        localStorage.removeItem(STORAGE_KEY);
+        clearDashboardCache();
+      }
     } catch {
       // Storage can be blocked; in-memory wallet state still works.
     }

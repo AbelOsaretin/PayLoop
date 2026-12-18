@@ -170,6 +170,10 @@ the unbounded growth of the per-freelancer history read — all in
 | Live app | https://pay-loop-neon.vercel.app |
 
 Full deployment metadata: [`contracts/deployment.testnet.json`](contracts/deployment.testnet.json).
+This table and `web/.env.example` must always match the ids in that file;
+`node scripts/validate-deployment-manifest.mjs` checks this in CI
+(`.github/workflows/deployment-manifest.yml`) and fails with a clear message
+on any mismatch.
 
 ### Deploy the web app (Vercel)
 
@@ -261,6 +265,7 @@ Submission evidence, metrics, survey data, screenshots, and evaluation artifacts
 
 ## Contributing & license
 
+- Something not working? See the [troubleshooting guide](docs/TROUBLESHOOTING.md).
 - Bugs and feature requests: open an issue; see [CONTRIBUTING.md](CONTRIBUTING.md)
   for what to include and the review process. Security reports: private security
   advisory per [SECURITY.md](SECURITY.md).

@@ -55,7 +55,7 @@ bash scripts/verify-wasm-hash.sh path/to/payloop_invoice.wasm path/to/deployment
 Rust's WASM code generation can change between compiler releases, so the former
 floating `stable` toolchain could not provide a durable byte-for-byte claim.
 The pinned Rust version, target, locked dependencies, and release profile now
-make the build inputs explicit across machines. The CI summary is the canonical
+make the build inputs explicit across machines. `contracts/Cargo.toml` sets `[profile.release]` to `opt-level = "z"`, `overflow-checks = true`, `debug = 0`, `strip = "symbols"`, `panic = "abort"`, `codegen-units = 1`, and `lto = true`. The CI summary is the canonical
 reference for each commit; contributors should run the command above and
 compare its SHA-256 before treating a local build as equivalent. A matching
 hash is the evidence that a particular machine produced the same artifact.

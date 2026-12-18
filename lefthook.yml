@@ -14,3 +14,13 @@ pre-commit:
     rust-fmt:
       glob: "contracts/**/*.rs"
       run: cargo fmt --manifest-path contracts/Cargo.toml --all -- --check
+
+# Enforces the Conventional Commits convention already documented in
+# CONTRIBUTING.md (fix:, feat:, docs:, chore:, test:, ...), so bad commit
+# messages are rejected locally instead of only at review time. Config is in
+# web/commitlint.config.mjs. Opt out per-commit with `git commit --no-verify`
+# or `LEFTHOOK=0 git commit ...`, same as the pre-commit hooks above.
+commit-msg:
+  commands:
+    commitlint:
+      run: ./web/node_modules/.bin/commitlint --config web/commitlint.config.mjs --edit {1}
