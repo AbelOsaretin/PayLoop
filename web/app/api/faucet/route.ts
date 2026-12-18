@@ -66,6 +66,7 @@ export async function POST(req: Request) {
   } catch {
     address = undefined;
   }
+  const address = (parsed.body as { address?: unknown } | null)?.address;
 
   // Extract client IP (works on Vercel and most proxies)
   const ip =

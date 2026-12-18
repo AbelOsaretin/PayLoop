@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { FORBIDDEN_ORIGIN_MESSAGE, isAllowedOrigin } from "@/lib/origin";
+import { readJsonBody } from "@/lib/request-body";
 
 // Feedback intake. Stores nothing itself; forwards each submission to whatever
 // sink is configured via env, so the deployment stays stateless:
@@ -6,7 +8,6 @@ import { NextResponse } from "next/server";
 // If no sink is set we still 200 and log server-side, so the UX never breaks
 // during a demo. Sentry (if configured) also captures it as a breadcrumb.
 
-const MAX_BODY_BYTES = 8 * 1024;
 const RATE_LIMIT_PER_MINUTE = 5;
 const RATE_WINDOW_MS = 60 * 1000;
 
@@ -79,6 +80,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
+  const parsed = result.body;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
