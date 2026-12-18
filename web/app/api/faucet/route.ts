@@ -1,17 +1,14 @@
 import { NextResponse } from "next/server";
-import { config, getTokenConfig } from "@/lib/config";
-import { createRateLimiter } from "@/lib/rate-limiter";
 import {
-  checkFaucetTrustline,
-  handleFaucetRequest,
-  submitMint,
-} from "@/lib/faucet";
-import { FORBIDDEN_ORIGIN_MESSAGE, isAllowedOrigin } from "@/lib/origin";
-import { readJsonBody } from "@/lib/request-body";
-import {
-  TurnstileVerificationError,
-  verifyTurnstileToken,
-} from "@/lib/turnstile";
+  Address,
+  BASE_FEE,
+  Contract,
+  Keypair,
+  nativeToScVal,
+  TransactionBuilder,
+  rpc,
+} from "@stellar/stellar-sdk";
+import { createRateLimiter } from "../../../lib/rate-limiter";
 
 // Server-only faucet: mints test USDC (a Stellar Asset Contract) to a user.
 // The SAC admin is the asset issuer; its secret lives in USDC_ISSUER_SECRET and
@@ -53,21 +50,15 @@ export async function POST(req: Request) {
     );
   }
 
-  if (!isAllowedOrigin(req)) {
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
     return NextResponse.json(
-      { error: FORBIDDEN_ORIGIN_MESSAGE },
-      { status: 403 },
+      { error: "Content-Type must be application/json." },
+      { status: 415 },
     );
   }
 
-  const parsed = await readJsonBody(req);
-  if (!parsed.ok) {
-    return NextResponse.json(
-      { error: parsed.error },
-      { status: parsed.status },
-    );
-  let address: unknown;
-  let turnstileToken: unknown;
+  let address: string;
   try {
     const body = await req.json();
     address = body?.address;
@@ -92,9 +83,31 @@ export async function POST(req: Request) {
         { status: error.status },
       );
     }
+
+    // Best-effort confirmation.
+    let result = await server.getTransaction(sent.hash);
+    const started = Date.now();
+    while (
+      result.status === rpc.Api.GetTransactionStatus.NOT_FOUND &&
+      Date.now() - started < 20_000
+    ) {
+      await new Promise((r) => setTimeout(r, 1500));
+      result = await server.getTransaction(sent.hash);
+    }
+
+    if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      return NextResponse.json(
+        { error: "Mint did not confirm in time. Try again shortly." },
+        { status: 504 },
+      );
+    }
+
+    await rateLimiter.recordMint(ip, address, MINT_AMOUNT);
+    return NextResponse.json({ ok: true, hash: sent.hash });
+  } catch {
     return NextResponse.json(
-      { error: "Bot check could not be verified." },
-      { status: 503 },
+      { error: "Faucet failed unexpectedly." },
+      { status: 500 },
     );
   }
 

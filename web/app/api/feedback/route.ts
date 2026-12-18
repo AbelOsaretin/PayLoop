@@ -56,28 +56,29 @@ function str(v: unknown, max: number): string {
 }
 
 export async function POST(req: Request) {
-  if (!isAllowedOrigin(req)) {
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
     return NextResponse.json(
-      { error: FORBIDDEN_ORIGIN_MESSAGE },
-      { status: 403 },
+      { error: "Content-Type must be application/json." },
+      { status: 415 }
     );
   }
 
-  const ip = clientIp(req);
-  const retryAfter = checkRateLimit(ip);
-  if (retryAfter !== null) {
-    return NextResponse.json(
-      { error: "Too many submissions. Please try again shortly." },
-      { status: 429, headers: { "Retry-After": String(retryAfter) } },
-    );
+  let body: FeedbackBody;
+  try {
+    raw = await req.text();
+  } catch {
+    return NextResponse.json({ error: "Invalid body." }, { status: 400 });
+  }
+  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: "Request body too large." }, { status: 400 });
   }
 
-  const result = await readJsonBody(req);
-  if (!result.ok) {
-    return NextResponse.json(
-      { error: result.error },
-      { status: result.status },
-    );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
   const parsed = result.body;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {

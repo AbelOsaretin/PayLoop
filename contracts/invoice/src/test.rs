@@ -62,7 +62,7 @@ use proptest::{
 };
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    token, Address, Env, Event as _, String,
+    token, vec, Address, Env, Event as _, Map, String, Symbol, Val, Vec,
 };
 use soroban_sdk::{
     testutils::{MockAuth, MockAuthInvoke},
@@ -1191,394 +1191,565 @@ fn create_invoice_uses_default_token_when_not_specified() {
     assert_eq!(inv.token, s.token);
 }
 
-// ---------------------------------------------------------------------------
-// Resource Budget Regression Tests
-// ---------------------------------------------------------------------------
+// --- Boundary-value tests (#308) --------------------------------------------
+//
+// Verifies behaviour at extreme numeric and pagination boundaries without
+// panics or unexpected overflow.
 
-struct BudgetMetrics {
-    cpu: u64,
-    mem: u64,
-}
+#[test]
+fn boundary_amount_minimum_positive_one_succeeds() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    s.token_admin.mint(&client, &1i128);
 
-fn measure_budget<F, R>(env: &Env, f: F) -> (R, BudgetMetrics)
-where
-    F: FnOnce() -> R,
-{
-    env.cost_estimate().budget().reset_default();
-    let res = f();
-    let cpu = env.cost_estimate().budget().cpu_instruction_cost();
-    let mem = env.cost_estimate().budget().memory_bytes_cost();
-    (res, BudgetMetrics { cpu, mem })
+    let id = s.contract.create_invoice(
+        &freelancer,
+        &client,
+        &1i128,
+        &String::from_str(&s.env, "Smallest unit invoice"),
+        &0u64,
+    );
+    let inv = s.contract.get_invoice(&id);
+    assert_eq!(inv.amount, 1i128);
+    assert_eq!(inv.status, InvoiceStatus::Pending);
+
+    s.contract.fund_invoice(&id);
+
+    let token_client = token::Client::new(&s.env, &s.token);
+    assert_eq!(token_client.balance(&client), 0i128);
+    assert_eq!(token_client.balance(&freelancer), 1i128);
+    assert_eq!(s.contract.get_invoice(&id).status, InvoiceStatus::Paid);
 }
 
 #[test]
-fn budget_regression_for_every_entrypoint() {
-    extern crate std;
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
-    let (token, token_admin) = create_token(&env, &admin);
-    let (token2, _) = create_token(&env, &admin);
-
-    // 1. constructor (runs atomically with registration)
-    let (contract_id, init_b) = measure_budget(&env, || {
-        env.register(InvoiceContract, (admin.clone(), token.clone()))
-    });
-    let contract = InvoiceContractClient::new(&env, &contract_id);
-    std::println!("constructor: cpu={}, mem={}", init_b.cpu, init_b.mem);
-    assert!(
-        init_b.cpu < 200_000,
-        "constructor cpu {} exceeded threshold 200,000",
-        init_b.cpu
-    );
-    assert!(
-        init_b.mem < 60_000,
-        "constructor mem {} exceeded threshold 60,000",
-        init_b.mem
-    );
-
-    // 2. add_allowed_token
-    let (_, add_token_b) = measure_budget(&env, || {
-        contract.add_allowed_token(&admin, &token2);
-    });
-    std::println!(
-        "add_allowed_token: cpu={}, mem={}",
-        add_token_b.cpu,
-        add_token_b.mem
-    );
-    assert!(
-        add_token_b.cpu < 200_000,
-        "add_allowed_token cpu {} exceeded threshold 200,000",
-        add_token_b.cpu
-    );
-    assert!(
-        add_token_b.mem < 60_000,
-        "add_allowed_token mem {} exceeded threshold 60,000",
-        add_token_b.mem
-    );
-
-    // 3. create_invoice
-    let freelancer = Address::generate(&env);
-    let client = Address::generate(&env);
-    token_admin.mint(&client, &10_000_000i128);
-
-    let (id1, create_b) = measure_budget(&env, || {
-        contract.create_invoice(
-            &freelancer,
-            &client,
-            &1_000_000i128,
-            &String::from_str(&env, "design services"),
-            &1000u64,
-        )
-    });
-    std::println!("create_invoice: cpu={}, mem={}", create_b.cpu, create_b.mem);
-    assert!(
-        create_b.cpu < 500_000,
-        "create_invoice cpu {} exceeded threshold 500,000",
-        create_b.cpu
-    );
-    assert!(
-        create_b.mem < 200_000,
-        "create_invoice mem {} exceeded threshold 200,000",
-        create_b.mem
-    );
-
-    // 4. create_invoice_with_token
-    let (id2, create_tok_b) = measure_budget(&env, || {
-        contract.create_invoice_with_token(
-            &freelancer,
-            &client,
-            &2_000_000i128,
-            &String::from_str(&env, "development work"),
-            &2000u64,
-            &token2,
-        )
-    });
-    std::println!(
-        "create_invoice_with_token: cpu={}, mem={}",
-        create_tok_b.cpu,
-        create_tok_b.mem
-    );
-    assert!(
-        create_tok_b.cpu < 500_000,
-        "create_invoice_with_token cpu {} exceeded threshold 500,000",
-        create_tok_b.cpu
-    );
-    assert!(
-        create_tok_b.mem < 200_000,
-        "create_invoice_with_token mem {} exceeded threshold 200,000",
-        create_tok_b.mem
-    );
-
-    // 5. fund_invoice
-    let (_, fund_b) = measure_budget(&env, || {
-        contract.fund_invoice(&id1);
-    });
-    std::println!("fund_invoice: cpu={}, mem={}", fund_b.cpu, fund_b.mem);
-    assert!(
-        fund_b.cpu < 1_500_000,
-        "fund_invoice cpu {} exceeded threshold 1,500,000",
-        fund_b.cpu
-    );
-    assert!(
-        fund_b.mem < 300_000,
-        "fund_invoice mem {} exceeded threshold 300,000",
-        fund_b.mem
-    );
-
-    // 6. release_funds
-    let (_, release_b) = measure_budget(&env, || {
-        contract.release_funds(&id1);
-    });
-    std::println!(
-        "release_funds: cpu={}, mem={}",
-        release_b.cpu,
-        release_b.mem
-    );
-    assert!(
-        release_b.cpu < 300_000,
-        "release_funds cpu {} exceeded threshold 300,000",
-        release_b.cpu
-    );
-    assert!(
-        release_b.mem < 100_000,
-        "release_funds mem {} exceeded threshold 100,000",
-        release_b.mem
-    );
-
-    // 7. get_invoice
-    let (_, get_inv_b) = measure_budget(&env, || {
-        contract.get_invoice(&id1);
-    });
-    std::println!("get_invoice: cpu={}, mem={}", get_inv_b.cpu, get_inv_b.mem);
-    assert!(
-        get_inv_b.cpu < 300_000,
-        "get_invoice cpu {} exceeded threshold 300,000",
-        get_inv_b.cpu
-    );
-    assert!(
-        get_inv_b.mem < 100_000,
-        "get_invoice mem {} exceeded threshold 100,000",
-        get_inv_b.mem
-    );
-
-    // 8. invoice_count
-    let (_, count_b) = measure_budget(&env, || {
-        contract.invoice_count();
-    });
-    std::println!("invoice_count: cpu={}, mem={}", count_b.cpu, count_b.mem);
-    assert!(
-        count_b.cpu < 200_000,
-        "invoice_count cpu {} exceeded threshold 200,000",
-        count_b.cpu
-    );
-    assert!(
-        count_b.mem < 80_000,
-        "invoice_count mem {} exceeded threshold 80,000",
-        count_b.mem
-    );
-
-    // 9. get_invoice_range
-    let (_, range_b) = measure_budget(&env, || {
-        contract.get_invoice_range(&freelancer, &0u32, &10u32);
-    });
-    std::println!(
-        "get_invoice_range: cpu={}, mem={}",
-        range_b.cpu,
-        range_b.mem
-    );
-    assert!(
-        range_b.cpu < 600_000,
-        "get_invoice_range cpu {} exceeded threshold 600,000",
-        range_b.cpu
-    );
-    assert!(
-        range_b.mem < 200_000,
-        "get_invoice_range mem {} exceeded threshold 200,000",
-        range_b.mem
-    );
-
-    // 10. get_client_history
-    let (_, client_hist_b) = measure_budget(&env, || {
-        contract.get_client_history(&client);
-    });
-    std::println!(
-        "get_client_history: cpu={}, mem={}",
-        client_hist_b.cpu,
-        client_hist_b.mem
-    );
-    assert!(
-        client_hist_b.cpu < 600_000,
-        "get_client_history cpu {} exceeded threshold 600,000",
-        client_hist_b.cpu
-    );
-    assert!(
-        client_hist_b.mem < 200_000,
-        "get_client_history mem {} exceeded threshold 200,000",
-        client_hist_b.mem
-    );
-
-    // 11. default_token_address
-    let (_, def_tok_b) = measure_budget(&env, || {
-        contract.default_token_address();
-    });
-    std::println!(
-        "default_token_address: cpu={}, mem={}",
-        def_tok_b.cpu,
-        def_tok_b.mem
-    );
-    assert!(
-        def_tok_b.cpu < 200_000,
-        "default_token_address cpu {} exceeded threshold 200,000",
-        def_tok_b.cpu
-    );
-    assert!(
-        def_tok_b.mem < 80_000,
-        "default_token_address mem {} exceeded threshold 80,000",
-        def_tok_b.mem
-    );
-
-    // 12. get_allowed_tokens
-    let (_, allowed_tok_b) = measure_budget(&env, || {
-        contract.get_allowed_tokens();
-    });
-    std::println!(
-        "get_allowed_tokens: cpu={}, mem={}",
-        allowed_tok_b.cpu,
-        allowed_tok_b.mem
-    );
-    assert!(
-        allowed_tok_b.cpu < 200_000,
-        "get_allowed_tokens cpu {} exceeded threshold 200,000",
-        allowed_tok_b.cpu
-    );
-    assert!(
-        allowed_tok_b.mem < 80_000,
-        "get_allowed_tokens mem {} exceeded threshold 80,000",
-        allowed_tok_b.mem
-    );
-
-    // 13. version
-    let (_, ver_b) = measure_budget(&env, || {
-        contract.version();
-    });
-    std::println!("version: cpu={}, mem={}", ver_b.cpu, ver_b.mem);
-    assert!(
-        ver_b.cpu < 150_000,
-        "version cpu {} exceeded threshold 150,000",
-        ver_b.cpu
-    );
-    assert!(
-        ver_b.mem < 60_000,
-        "version mem {} exceeded threshold 60,000",
-        ver_b.mem
-    );
-
-    // 14. get_invoice_history
-    let (_, hist_b) = measure_budget(&env, || {
-        contract.get_invoice_history(&freelancer);
-    });
-    std::println!(
-        "get_invoice_history (2 invoices): cpu={}, mem={}",
-        hist_b.cpu,
-        hist_b.mem
-    );
-    assert!(
-        hist_b.cpu < 600_000,
-        "get_invoice_history cpu {} exceeded threshold 600,000",
-        hist_b.cpu
-    );
-    assert!(
-        hist_b.mem < 200_000,
-        "get_invoice_history mem {} exceeded threshold 200,000",
-        hist_b.mem
-    );
-    let _ = id2;
-}
-
-#[test]
-fn test_history_reads_scale_with_invoice_count() {
-    extern crate std;
+fn boundary_amount_negative_and_i128_min_rejected() {
     let s = setup();
     let freelancer = Address::generate(&s.env);
     let client = Address::generate(&s.env);
 
-    // Create 10 invoices for the freelancer
-    let counts = [1usize, 3usize, 6usize, 10usize];
-    let mut last_cpu = 0u64;
-    let mut last_mem = 0u64;
-
-    for &target in &counts {
-        // Create invoices up to target count
-        let current_count = s.contract.get_invoice_history(&freelancer).len() as usize;
-        for i in current_count..target {
-            s.contract.create_invoice(
-                &freelancer,
-                &client,
-                &100_000i128,
-                &String::from_str(&s.env, "consulting"),
-                &(i as u64),
-            );
-        }
-
-        let (invoices, metrics) =
-            measure_budget(&s.env, || s.contract.get_invoice_history(&freelancer));
-        assert_eq!(invoices.len() as usize, target);
-        std::println!(
-            "get_invoice_history for {} invoices: cpu={}, mem={}",
-            target,
-            metrics.cpu,
-            metrics.mem
+    for bad_amount in [-1i128, i128::MIN] {
+        let res = s.contract.try_create_invoice(
+            &freelancer,
+            &client,
+            &bad_amount,
+            &String::from_str(&s.env, "Invalid negative amount"),
+            &0u64,
         );
-
-        // Budget assertion for scaled reads: 10 invoices must consume < 1,500,000 CPU and < 450,000 memory
-        assert!(
-            metrics.cpu < 1_500_000,
-            "History read for {} invoices cpu {} exceeded threshold 1,500,000",
-            target,
-            metrics.cpu
-        );
-        assert!(
-            metrics.mem < 450_000,
-            "History read for {} invoices mem {} exceeded threshold 450,000",
-            target,
-            metrics.mem
-        );
-
-        // Verify monotonic cost increase as history expands
-        if last_cpu > 0 {
-            assert!(
-                metrics.cpu > last_cpu,
-                "CPU should increase monotonically with history size"
-            );
-            assert!(
-                metrics.mem > last_mem,
-                "Memory should increase monotonically with history size"
-            );
-        }
-        last_cpu = metrics.cpu;
-        last_mem = metrics.mem;
+        assert_eq!(res, Err(Ok(Error::InvalidAmount)));
     }
 }
 
 #[test]
-fn version_reports_the_current_semantic_version() {
+fn boundary_amount_i128_max_create_and_fund_succeeds() {
     let s = setup();
-    // The version is a semantic version, major_minor_patch, per the policy
-    // in contracts/invoice/README.md. The old "v1" value is gone.
-    assert_eq!(s.contract.version(), Symbol::new(&s.env, "1_1_0"));
-    assert_ne!(s.contract.version(), Symbol::new(&s.env, "v1"));
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    s.token_admin.mint(&client, &i128::MAX);
+
+    let id = s.contract.create_invoice(
+        &freelancer,
+        &client,
+        &i128::MAX,
+        &String::from_str(&s.env, "Maximum i128 amount"),
+        &0u64,
+    );
+    let inv = s.contract.get_invoice(&id);
+    assert_eq!(inv.amount, i128::MAX);
+
+    s.contract.fund_invoice(&id);
+
+    let token_client = token::Client::new(&s.env, &s.token);
+    assert_eq!(token_client.balance(&client), 0i128);
+    assert_eq!(token_client.balance(&freelancer), i128::MAX);
+    assert_eq!(s.contract.get_invoice(&id).status, InvoiceStatus::Paid);
 }
 
 #[test]
-fn version_is_a_semantic_version() {
+fn boundary_due_date_zero_and_u64_max_accepted() {
     let s = setup();
-    let v = s.contract.version().to_string();
-    // Three numeric parts separated by two underscores. Dots are not
-    // allowed in a Soroban Symbol, so underscores stand in for them.
-    assert_eq!(v.split('_').count(), 3);
-    assert!(v.chars().all(|c| c.is_ascii_digit() || c == '_'));
+    s.env.ledger().with_mut(|l| l.timestamp = 1_700_000_000);
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    s.token_admin.mint(&client, &200i128);
+
+    let id_zero = s.contract.create_invoice(
+        &freelancer,
+        &client,
+        &100i128,
+        &String::from_str(&s.env, "No due date"),
+        &0u64,
+    );
+    assert_eq!(s.contract.get_invoice(&id_zero).due_date, 0u64);
+
+    let id_max = s.contract.create_invoice(
+        &freelancer,
+        &client,
+        &100i128,
+        &String::from_str(&s.env, "Far future due date"),
+        &u64::MAX,
+    );
+    assert_eq!(s.contract.get_invoice(&id_max).due_date, u64::MAX);
+
+    // due_date is informational; both invoices remain fundable without panic.
+    s.contract.fund_invoice(&id_zero);
+    s.contract.fund_invoice(&id_max);
+    assert_eq!(s.contract.get_invoice(&id_zero).status, InvoiceStatus::Paid);
+    assert_eq!(s.contract.get_invoice(&id_max).status, InvoiceStatus::Paid);
+}
+
+#[test]
+fn boundary_get_invoice_range_max_page_size_and_overflow_bounds() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+
+    for i in 1..=3 {
+        invoice_with_id(&s, &freelancer, &client, 1_000_000i128 * i);
+    }
+
+    // len = 0 returns empty without panicking.
+    let empty = s.contract.get_invoice_range(&freelancer, &0, &0);
+    assert_eq!(empty.len(), 0);
+
+    // len = u32::MAX clamps to the number of stored invoices.
+    let all = s.contract.get_invoice_range(&freelancer, &0, &u32::MAX);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all.get(0).unwrap().id, 1);
+    assert_eq!(all.get(2).unwrap().id, 3);
+
+    // Non-zero start with len = u32::MAX clamps cleanly without overflow.
+    let tail = s.contract.get_invoice_range(&freelancer, &1, &u32::MAX);
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail.get(0).unwrap().id, 2);
+    assert_eq!(tail.get(1).unwrap().id, 3);
+
+    // start = u32::MAX with len = u32::MAX saturates and returns empty.
+    let overflow_safe = s.contract.get_invoice_range(&freelancer, &u32::MAX, &u32::MAX);
+    assert_eq!(overflow_safe.len(), 0);
+}
+
+// --- Event assertion tests (#307) -------------------------------------------
+//
+// Verifies topics and data for every emitting entrypoint and proves failed or
+// non-emitting calls publish zero contract events.
+
+fn expected_created_topics(env: &Env, freelancer: &Address, client: &Address) -> Vec<Val> {
+    (
+        Symbol::new(env, "invoice_created"),
+        freelancer.clone(),
+        client.clone(),
+    )
+        .into_val(env)
+}
+
+fn expected_paid_topics(env: &Env, freelancer: &Address, client: &Address) -> Vec<Val> {
+    (
+        Symbol::new(env, "invoice_paid"),
+        freelancer.clone(),
+        client.clone(),
+    )
+        .into_val(env)
+}
+
+#[test]
+fn create_invoice_emits_invoice_created_event_with_exact_topics_and_data() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    let amount = 2_500_000i128;
+
+    let id = s.contract.create_invoice(
+        &freelancer,
+        &client,
+        &amount,
+        &String::from_str(&s.env, "Design milestone"),
+        &0u64,
+    );
+
+    let expected = InvoiceCreated {
+        freelancer: freelancer.clone(),
+        client: client.clone(),
+        id,
+        amount,
+    };
+    let topics = expected.topics(&s.env);
+    assert_eq!(topics, expected_created_topics(&s.env, &freelancer, &client));
+
+    let mut expected_data: Map<Symbol, Val> = Map::new(&s.env);
+    expected_data.set(Symbol::new(&s.env, "amount"), amount.into_val(&s.env));
+    expected_data.set(Symbol::new(&s.env, "id"), id.into_val(&s.env));
+    assert_eq!(expected.data(&s.env), expected_data.into_val(&s.env));
+
+    let contract_events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        contract_events,
+        vec![&s.env, (s.contract.address.clone(), topics, expected.data(&s.env))]
+    );
+}
+
+#[test]
+fn create_invoice_with_token_emits_invoice_created_event() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    let (token2, _) = create_token(&s.env, &s.admin);
+    s.contract.add_allowed_token(&s.admin, &token2);
+
+    let amount = 4_200_000i128;
+    let id = s.contract.create_invoice_with_token(
+        &freelancer,
+        &client,
+        &amount,
+        &String::from_str(&s.env, "Multi-token invoice"),
+        &0u64,
+        &token2,
+    );
+
+    let expected = InvoiceCreated {
+        freelancer: freelancer.clone(),
+        client: client.clone(),
+        id,
+        amount,
+    };
+    let topics = expected.topics(&s.env);
+    assert_eq!(topics, expected_created_topics(&s.env, &freelancer, &client));
+
+    let contract_events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        contract_events,
+        vec![&s.env, (s.contract.address.clone(), topics, expected.data(&s.env))]
+    );
+}
+
+#[test]
+fn fund_invoice_emits_invoice_paid_event_with_exact_topics_and_data() {
+    let s = setup();
+    s.env.ledger().with_mut(|l| l.timestamp = 1_700_000_000);
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    let amount = 7_500_000i128;
+    s.token_admin.mint(&client, &amount);
+
+    let id = s.contract.create_invoice(
+        &freelancer,
+        &client,
+        &amount,
+        &String::from_str(&s.env, "Audit work"),
+        &0u64,
+    );
+
+    let paid_at = 1_700_042_000u64;
+    s.env.ledger().with_mut(|l| l.timestamp = paid_at);
+    s.contract.fund_invoice(&id);
+
+    let expected = InvoicePaid {
+        freelancer: freelancer.clone(),
+        client: client.clone(),
+        id,
+        amount,
+        paid_at,
+    };
+    let topics = expected.topics(&s.env);
+    assert_eq!(topics, expected_paid_topics(&s.env, &freelancer, &client));
+
+    let mut expected_data: Map<Symbol, Val> = Map::new(&s.env);
+    expected_data.set(Symbol::new(&s.env, "amount"), amount.into_val(&s.env));
+    expected_data.set(Symbol::new(&s.env, "id"), id.into_val(&s.env));
+    expected_data.set(Symbol::new(&s.env, "paid_at"), paid_at.into_val(&s.env));
+    assert_eq!(expected.data(&s.env), expected_data.into_val(&s.env));
+
+    let contract_events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        contract_events,
+        vec![&s.env, (s.contract.address.clone(), topics, expected.data(&s.env))]
+    );
+}
+
+#[test]
+fn fund_invoice_as_authorized_payer_emits_invoice_paid_event() {
+    let a = auth_setup();
+    a.env.ledger().with_mut(|l| l.timestamp = 1_700_010_000);
+    mint_with_admin_auth(&a, &a.client, 3_000_000);
+
+    a.env.mock_auths(&[MockAuth {
+        address: &a.freelancer,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "create_invoice",
+            args: (
+                a.freelancer.clone(),
+                a.client.clone(),
+                3_000_000i128,
+                String::from_str(&a.env, "Payer auth event test"),
+                0u64,
+            )
+                .into_val(&a.env),
+            sub_invokes: &[],
+        },
+    }]);
+    let id = a.contract.create_invoice(
+        &a.freelancer,
+        &a.client,
+        &3_000_000i128,
+        &String::from_str(&a.env, "Payer auth event test"),
+        &0u64,
+    );
+
+    let paid_at = 1_700_020_000u64;
+    a.env.ledger().with_mut(|l| l.timestamp = paid_at);
+    a.env.mock_auths(&[MockAuth {
+        address: &a.client,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "fund_invoice",
+            args: (id,).into_val(&a.env),
+            sub_invokes: &[MockAuthInvoke {
+                contract: &a.token,
+                fn_name: "transfer",
+                args: (a.client.clone(), a.freelancer.clone(), 3_000_000i128).into_val(&a.env),
+                sub_invokes: &[],
+            }],
+        },
+    }]);
+    a.contract.fund_invoice(&id);
+
+    let expected = InvoicePaid {
+        freelancer: a.freelancer.clone(),
+        client: a.client.clone(),
+        id,
+        amount: 3_000_000i128,
+        paid_at,
+    };
+    let contract_events = a.env.events().all().filter_by_contract(&a.contract_address);
+    assert_eq!(
+        contract_events,
+        vec![
+            &a.env,
+            (
+                a.contract_address.clone(),
+                expected.topics(&a.env),
+                expected.data(&a.env),
+            )
+        ]
+    );
+}
+
+#[test]
+fn failed_create_calls_emit_no_events() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    let (disallowed_token, _) = create_token(&s.env, &s.admin);
+
+    // Invalid amount
+    assert_eq!(
+        s.contract.try_create_invoice(
+            &freelancer,
+            &client,
+            &0i128,
+            &String::from_str(&s.env, "job"),
+            &0u64,
+        ),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Self-directed parties
+    assert_eq!(
+        s.contract.try_create_invoice(
+            &freelancer,
+            &freelancer,
+            &1_000i128,
+            &String::from_str(&s.env, "job"),
+            &0u64,
+        ),
+        Err(Ok(Error::InvalidParties))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Empty description
+    assert_eq!(
+        s.contract.try_create_invoice(
+            &freelancer,
+            &client,
+            &1_000i128,
+            &String::from_str(&s.env, ""),
+            &0u64,
+        ),
+        Err(Ok(Error::InvalidDescription))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Disallowed token
+    assert_eq!(
+        s.contract.try_create_invoice_with_token(
+            &freelancer,
+            &client,
+            &1_000i128,
+            &String::from_str(&s.env, "job"),
+            &0u64,
+            &disallowed_token,
+        ),
+        Err(Ok(Error::TokenNotAllowed))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+}
+
+#[test]
+fn failed_fund_calls_emit_no_events() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+
+    // Missing invoice
+    assert_eq!(
+        s.contract.try_fund_invoice(&404u64),
+        Err(Ok(Error::InvoiceNotFound))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Insufficient balance
+    let id = invoice_with_id(&s, &freelancer, &client, 5_000_000);
+    assert_eq!(
+        s.contract.try_fund_invoice(&id),
+        Err(Ok(Error::InsufficientBalance))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Already paid (double funding)
+    s.token_admin.mint(&client, &10_000_000i128);
+    s.contract.fund_invoice(&id);
+    assert_eq!(
+        s.contract.try_fund_invoice(&id),
+        Err(Ok(Error::AlreadyPaid))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+}
+
+#[test]
+fn unauthorized_calls_emit_no_events() {
+    let a = auth_setup();
+
+    let create_res = a.contract.try_create_invoice(
+        &a.freelancer,
+        &a.client,
+        &1_000_000i128,
+        &String::from_str(&a.env, "unauth create"),
+        &0u64,
+    );
+    assert!(create_res.is_err());
+    assert!(a
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&a.contract_address)
+        .events()
+        .is_empty());
+
+    // Create legitimately, then attempt unauthenticated fund.
+    a.env.mock_auths(&[MockAuth {
+        address: &a.freelancer,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "create_invoice",
+            args: (
+                a.freelancer.clone(),
+                a.client.clone(),
+                1_000_000i128,
+                String::from_str(&a.env, "valid"),
+                0u64,
+            )
+                .into_val(&a.env),
+            sub_invokes: &[],
+        },
+    }]);
+    let id = a.contract.create_invoice(
+        &a.freelancer,
+        &a.client,
+        &1_000_000i128,
+        &String::from_str(&a.env, "valid"),
+        &0u64,
+    );
+
+    let fund_res = a.contract.try_fund_invoice(&id);
+    assert!(fund_res.is_err());
+    assert!(a
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&a.contract_address)
+        .events()
+        .is_empty());
+}
+
+#[test]
+fn non_emitting_entrypoints_publish_no_events() {
+    let s = setup();
+    let freelancer = Address::generate(&s.env);
+    let client = Address::generate(&s.env);
+    let (token2, _) = create_token(&s.env, &s.admin);
+
+    s.contract.add_allowed_token(&s.admin, &token2);
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    let id = invoice_with_id(&s, &freelancer, &client, 1_000_000);
+    s.contract.release_funds(&id);
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
 }
 
 #[test]

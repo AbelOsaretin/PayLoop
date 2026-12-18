@@ -495,7 +495,7 @@ impl InvoiceContract {
         let len_val = len.min(MAX_PAGE_SIZE) as usize;
         let mut out: Vec<Invoice> = Vec::new(&env);
         let end_idx = start_idx.saturating_add(len_val).min(ids.len() as usize);
-
+        
         for i in start_idx..end_idx {
             if let Some(inv) = env
                 .storage()
