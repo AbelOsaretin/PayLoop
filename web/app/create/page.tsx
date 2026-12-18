@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { DESCRIPTION_HINT_ID, PublicDescriptionNotice } from "@/components/PublicDescriptionNotice";
 import Link from "next/link";
 import { useWallet } from "@/components/WalletProvider";
 import { ConnectPrompt } from "@/components/ConnectPrompt";
@@ -695,7 +696,9 @@ export default function CreatePage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               maxLength={120}
+              aria-describedby={DESCRIPTION_HINT_ID}
             />
+            <PublicDescriptionNotice />
           </div>
 
           <div>
