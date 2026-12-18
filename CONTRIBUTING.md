@@ -62,6 +62,7 @@ For contract changes (`contracts/invoice/`):
 cd contracts
 cargo fmt --all --check
 cargo clippy --all-targets
+# Workspace lints ([workspace.lints] in contracts/Cargo.toml) forbid unsafe_code and deny clippy::all locally.
 cargo test
 stellar contract build --locked         # optional; CI builds it
 ```

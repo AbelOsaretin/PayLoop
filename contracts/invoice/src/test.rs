@@ -1580,3 +1580,36 @@ fn version_is_a_semantic_version() {
     assert_eq!(v.split('_').count(), 3);
     assert!(v.chars().all(|c| c.is_ascii_digit() || c == '_'));
 }
+
+#[test]
+fn due_date_accepts_zero_now_future_and_rejects_past() {
+    let s = setup();
+    s.env.ledger().with_mut(|l| l.timestamp = 1_000);
+    let (f, c, d) = (Address::generate(&s.env), Address::generate(&s.env), String::from_str(&s.env, "job"));
+    assert_eq!(s.contract.try_create_invoice(&f, &c, &100, &d, &999), Err(Ok(Error::InvalidDueDate)));
+    assert!(s.contract.try_create_invoice(&f, &c, &100, &d, &0).is_ok());
+    assert!(s.contract.try_create_invoice(&f, &c, &100, &d, &1_000).is_ok());
+    assert!(s.contract.try_create_invoice(&f, &c, &100, &d, &1_001).is_ok());
+}
+#[contract]
+struct HostileToken;
+#[contractimpl]
+impl HostileToken {
+    pub fn set_target(env: Env, target: Address) { env.storage().instance().set(&0u32, &target); }
+    pub fn balance(_env: Env, _id: Address) -> i128 { 1_000 }
+    pub fn transfer(env: Env, _from: Address, _to: Address, _amount: i128) {
+        let target: Address = env.storage().instance().get(&0u32).unwrap();
+        assert_eq!(InvoiceContractClient::new(&env, &target).try_fund_invoice(&1), Err(Ok(Error::AlreadyPaid)));
+    }
+}
+#[test]
+fn reentrant_token_fails_with_already_paid() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let hostile = env.register(HostileToken, ());
+    let contract_id = env.register(InvoiceContract, (Address::generate(&env), hostile.clone()));
+    HostileTokenClient::new(&env, &hostile).set_target(&contract_id);
+    let client = InvoiceContractClient::new(&env, &contract_id);
+    let id = client.create_invoice(&Address::generate(&env), &Address::generate(&env), &100, &String::from_str(&env, "x"), &0);
+    client.fund_invoice(&id);
+}

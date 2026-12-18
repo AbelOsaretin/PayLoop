@@ -84,6 +84,7 @@ pub enum Error {
     InsufficientBalance = 8,
     /// Token is not in the contract's allowlist.
     TokenNotAllowed = 9,
+    InvalidDueDate = 10,
 }
 
 #[contracttype]
@@ -282,6 +283,9 @@ impl InvoiceContract {
 
         let id: u64 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
         let now = env.ledger().timestamp();
+        if due_date != 0 && due_date < now {
+            return Err(Error::InvalidDueDate);
+        }
 
         let invoice = Invoice {
             id,
@@ -389,14 +393,14 @@ impl InvoiceContract {
             return Err(Error::InsufficientBalance);
         }
 
-        token_client.transfer(&payer, &invoice.freelancer, &invoice.amount);
-
         let now = env.ledger().timestamp();
         invoice.status = InvoiceStatus::Paid;
         invoice.paid_at = now;
         env.storage()
             .persistent()
             .set(&DataKey::Invoice(invoice.id), &invoice);
+
+        token_client.transfer(&payer, &invoice.freelancer, &invoice.amount);
 
         InvoicePaid {
             freelancer: invoice.freelancer.clone(),
