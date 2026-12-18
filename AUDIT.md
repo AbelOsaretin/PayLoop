@@ -279,3 +279,5 @@ Deliberately **out of scope** for Phase 2 (recorded so reviewers know they were
 seen and consciously skipped): frontend rebuild/redesign, pagination or event
 indexing changes to the contract_ABI, adding new features, rate-limiting the
 faucet for testnet, and any change to the deployed testnet contract instance.
+
+- **CEI update (`fund_invoice_inner`):** `Paid` status and `paid_at` are now persisted to storage before `token_client.transfer` so re-entrant callbacks fail with `AlreadyPaid`.
