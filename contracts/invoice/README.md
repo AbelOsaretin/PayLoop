@@ -123,6 +123,23 @@ Marking users as topics means a platform can craft event claims
 (`?topic0=...&topic1=<freelancer>`) against Soroban RPC to listen only for one
 participant's activity, instead of scanning invoices.
 
+## Boundary-value behaviour
+
+The contract test suite (`contracts/invoice/src/test.rs`) locks down the
+expected result at numeric and pagination extremes without panicking:
+
+| Input / Boundary | Entrypoint(s) | Expected Result |
+| --- | --- | --- |
+| `amount = 1` (minimum positive base unit) | `create_invoice`, `fund_invoice` | Succeeds; transfers exactly 1 base unit and marks invoice `Paid`. |
+| `amount = 0`, `-1`, `i128::MIN` | `create_invoice` | Rejected with `Error::InvalidAmount` (`#5`); no state change, no event. |
+| `amount = i128::MAX` | `create_invoice`, `fund_invoice` | Accepted on create; `fund_invoice` succeeds when client holds `i128::MAX` and freelancer starts at `0` (token SAC enforces balance overflow if recipient already holds a non-zero balance). |
+| `due_date = 0` | `create_invoice`, `fund_invoice` | Accepted and stored as `0`; informational only (not enforced at fund time). |
+| `due_date = u64::MAX` | `create_invoice`, `fund_invoice` | Accepted and stored as `u64::MAX`; informational only (no timestamp overflow). |
+| `start = 0, len = 0` | `get_invoice_range` | Returns empty `Vec<Invoice>`. |
+| `start = 0, len = u32::MAX` | `get_invoice_range` | Clamps to stored history length and returns all invoices for that freelancer. |
+| `start = 1, len = u32::MAX` | `get_invoice_range` | Uses `saturating_add` and clamps to stored history length; returns remaining invoices. |
+| `start = u32::MAX, len = u32::MAX` | `get_invoice_range` | Uses `saturating_add` (safe on both 32-bit `wasm32v1-none` and 64-bit hosts) and returns empty `Vec<Invoice>` without panicking. |
+
 ## Build, test, verify
 
 ```bash

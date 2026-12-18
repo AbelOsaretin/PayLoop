@@ -14,6 +14,14 @@ type FeedbackBody = {
 };
 
 export async function POST(req: Request) {
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return NextResponse.json(
+      { error: "Content-Type must be application/json." },
+      { status: 415 }
+    );
+  }
+
   let body: FeedbackBody;
   try {
     body = await req.json();

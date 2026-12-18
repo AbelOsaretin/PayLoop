@@ -406,7 +406,7 @@ impl InvoiceContract {
         let start_idx = start as usize;
         let len_val = len as usize;
         let mut out: Vec<Invoice> = Vec::new(&env);
-        let end_idx = (start_idx + len_val).min(ids.len() as usize);
+        let end_idx = start_idx.saturating_add(len_val).min(ids.len() as usize);
         
         for i in start_idx..end_idx {
             if let Some(inv) = env.storage().persistent().get(&DataKey::Invoice(ids.get(i as u32).unwrap())) {

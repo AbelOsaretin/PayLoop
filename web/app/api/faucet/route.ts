@@ -8,7 +8,7 @@ import {
   TransactionBuilder,
   rpc,
 } from "@stellar/stellar-sdk";
-import { createRateLimiter } from "@/lib/rate-limiter";
+import { createRateLimiter } from "../../../lib/rate-limiter";
 
 // Server-only faucet: mints test USDC (a Stellar Asset Contract) to a user.
 // The SAC admin is the asset issuer; its secret lives in USDC_ISSUER_SECRET and
@@ -51,6 +51,14 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "Faucet is available on testnet only." },
       { status: 503 },
+    );
+  }
+
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return NextResponse.json(
+      { error: "Content-Type must be application/json." },
+      { status: 415 },
     );
   }
 
@@ -138,9 +146,9 @@ export async function POST(req: Request) {
 
     await rateLimiter.recordMint(ip, address, MINT_AMOUNT);
     return NextResponse.json({ ok: true, hash: sent.hash });
-  } catch (e: any) {
+  } catch {
     return NextResponse.json(
-      { error: e?.message ?? "Faucet failed unexpectedly." },
+      { error: "Faucet failed unexpectedly." },
       { status: 500 },
     );
   }

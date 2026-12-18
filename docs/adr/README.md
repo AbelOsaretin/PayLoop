@@ -10,3 +10,4 @@ keep records concise and update them if a decision is reversed.
 | [0002](0002-mocked-anchor-offramp.md)                    | Mocked SEP-24 anchor for the USDC→Naira off-ramp                      |
 | [0003](0003-no-application-database.md)                  | No application database; the contract is the source of truth          |
 | [0004](0004-admin-has-no-powers-after-init.md)           | The admin has no powers after initialization                          |
+| [0005](0005-passkey-smart-account-wallets.md)            | Passkey / smart-account wallet support (Spike — Conditional Go)       |
