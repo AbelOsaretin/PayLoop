@@ -122,3 +122,23 @@ const U64_MAX = 18446744073709551615n;
 export function isValidInvoiceId(id: string): boolean {
   return /^\d+$/.test(id) && BigInt(id) <= U64_MAX;
 }
+
+/** Pending invoices due through the end of the third following local day. */
+export function selectNeedsAttention<
+  T extends { status: string; dueDate: bigint },
+>(invoices: readonly T[], now = new Date()): T[] {
+  const cutoff = new Date(now);
+  cutoff.setDate(cutoff.getDate() + 3);
+  cutoff.setHours(23, 59, 59, 999);
+  const lastSecond = BigInt(Math.floor(cutoff.getTime() / 1000));
+  return invoices
+    .filter(
+      (invoice) =>
+        invoice.status === "Pending" &&
+        invoice.dueDate > 0n &&
+        invoice.dueDate <= lastSecond,
+    )
+    .sort((a, b) =>
+      a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0,
+    );
+}
