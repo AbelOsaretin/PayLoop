@@ -1,0 +1,61 @@
+name: Examples
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "examples/**"
+      - ".github/workflows/examples.yml"
+  pull_request:
+    paths:
+      - "examples/**"
+      - ".github/workflows/examples.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: node example
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/node
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Syntax check
+        run: node --check payloop.mjs
+      - name: Test against mocked responses
+        run: npm test
+
+  rust:
+    name: rust cross-contract example
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/rust-cross-contract
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          targets: wasm32v1-none
+      # soroban-sdk only builds contract wasm through the Stellar CLI.
+      - name: Install stellar-cli
+        env:
+          STELLAR_CLI_RELEASE: 30.0.1
+        run: |
+          sudo apt-get install -y --no-install-recommends libdbus-1-3
+          curl -sSL -o /tmp/stellar-cli.tar.gz \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_RELEASE}/stellar-cli-${STELLAR_CLI_RELEASE}-x86_64-unknown-linux-gnu.tar.gz"
+          sudo tar xzf /tmp/stellar-cli.tar.gz -C /usr/local/bin stellar
+      - run: stellar contract build

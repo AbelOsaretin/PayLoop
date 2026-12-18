@@ -209,6 +209,7 @@ export const config = {
   tokenDecimals: DEFAULT_TOKEN.decimals,
   tokenSymbol: DEFAULT_TOKEN.symbol,
   tokens,
+  turnstileSiteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "",
 } as const;
 
 export const configErrors: readonly string[] = validateConfig({

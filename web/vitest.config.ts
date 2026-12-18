@@ -17,5 +17,12 @@ export default defineConfig({
     environment: "node",
     include: ["lib/**/*.test.ts", "components/**/*.test.tsx"],
     setupFiles: ["./vitest.setup.ts"],
+    include: ["lib/**/*.test.ts", "lib/**/*.test.tsx"],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "html", "text-summary"],
+      include: ["lib/**/*.ts", "lib/**/*.tsx"],
+      exclude: ["lib/**/*.test.ts", "lib/**/*.test.tsx"],
+    },
   },
 });
