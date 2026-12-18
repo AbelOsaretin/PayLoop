@@ -225,6 +225,33 @@ NEXT_PUBLIC_TOKENS='[
 ]'
 ```
 
+### Mobile Wallet Configuration (WalletConnect)
+
+#### `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`
+**Type:** `string` (optional feature flag)  
+**Default:** `""` (disabled)  
+**Description:** Public Reown / WalletConnect Cloud project ID that enables mobile wallet connections through Stellar Wallets Kit's `WalletConnectModule`.
+
+```bash
+# Leave unset or empty to keep WalletConnect hidden from the wallet picker (default)
+NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=
+
+# Enable WalletConnect with your public project ID
+NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=a1b2c3d4e5f6...
+```
+
+**How it works:**
+- **Feature-flagged:** When unset, WalletConnect is omitted from the wallet registry (`WALLET_OPTIONS`) and the WalletConnect SDK module is never loaded.
+- **No key stored:** The project ID is a public identifier scoped to your allowed domains in Reown / WalletConnect Cloud. PayLoop never stores any private key, signing secret, or wallet seed; signing happens entirely inside the user's mobile wallet app (such as LOBSTR or xBull Mobile) over WalletConnect v2.
+- **Testnet mobile wallets:** Point PayLoop at `NEXT_PUBLIC_NETWORK=TESTNET` and `NEXT_PUBLIC_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"`, then scan the WalletConnect QR code (or tap the deep link on mobile) with a Stellar mobile wallet switched to Testnet.
+- **CSP:** When `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` is set, `web/lib/security-headers.mjs` automatically adds the WalletConnect relay and explorer origins to `connect-src`.
+
+**Known limitations:**
+- **Network detection:** WalletConnect sessions do not report the mobile wallet's active network ahead of signing through SEP-43. Ensure the mobile wallet is switched to the same Stellar network (`TESTNET` or `PUBLIC`) configured in PayLoop, otherwise signing will fail.
+- **Session expiration & backgrounding:** Mobile OSes suspend backgrounded wallet apps; long-idle sessions or relay disconnects require reconnecting from the wallet picker.
+- **Relay dependency:** Pairing and signing require reachability to the WalletConnect relay (`wss://relay.walletconnect.com` / `.org`). Corporate firewalls blocking WebSockets will prevent mobile signing.
+- **Signing method:** PayLoop requests `stellar_signXDR` (`WalletConnectAllowedMethods.SIGN`) and submits the signed envelope through its configured Soroban RPC endpoint.
+
 ## Configuration Examples
 
 ### Testnet Setup (Local Development)

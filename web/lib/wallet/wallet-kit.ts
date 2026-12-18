@@ -1,19 +1,19 @@
-// Adapters for xBull, Albedo, Lobstr and Hana. Stellar Wallets Kit keeps the
-// per-wallet connection details behind one API; PayLoop still owns the picker
-// and the wording shown to users.
+// Adapters for xBull, Albedo, Lobstr, Hana and (when configured) WalletConnect.
+// Stellar Wallets Kit keeps the per-wallet connection details behind one API;
+// PayLoop still owns the picker and the wording shown to users.
 
-import { config } from "../config";
+import { config, isWalletConnectEnabled } from "../config";
 import { walletErrorMessage } from "./errors";
 import { networkName } from "./networks";
 import type { WalletAdapter, WalletChange, WalletNetwork, WalletState } from "./types";
-import type { Networks } from "@creit.tech/stellar-wallets-kit/types";
+import type { ISupportedWallet, Networks } from "@creit.tech/stellar-wallets-kit/types";
 
 type KitWalletId = Exclude<WalletAdapter["id"], "freighter">;
 
 type KitModule = {
   StellarWalletsKit: typeof import("@creit.tech/stellar-wallets-kit/sdk").StellarWalletsKit;
   KitEventType: typeof import("@creit.tech/stellar-wallets-kit/types").KitEventType;
-  ids: Record<KitWalletId, string>;
+  ids: Partial<Record<KitWalletId, string>>;
 };
 
 let kitPromise: Promise<KitModule> | null = null;
@@ -21,6 +21,7 @@ let kitPromise: Promise<KitModule> | null = null;
 function loadKit(): Promise<KitModule> {
   if (!kitPromise) {
     kitPromise = (async () => {
+      const wcEnabled = isWalletConnectEnabled();
       const [
         sdk,
         types,
@@ -28,6 +29,7 @@ function loadKit(): Promise<KitModule> {
         albedo,
         lobstr,
         hana,
+        walletConnect,
       ] = await Promise.all([
         import("@creit.tech/stellar-wallets-kit/sdk"),
         import("@creit.tech/stellar-wallets-kit/types"),
@@ -35,29 +37,64 @@ function loadKit(): Promise<KitModule> {
         import("@creit.tech/stellar-wallets-kit/modules/albedo"),
         import("@creit.tech/stellar-wallets-kit/modules/lobstr"),
         import("@creit.tech/stellar-wallets-kit/modules/hana"),
+        wcEnabled
+          ? import("@creit.tech/stellar-wallets-kit/modules/wallet-connect")
+          : Promise.resolve(null),
       ]);
 
+      const network = config.networkPassphrase as unknown as Networks;
+      const modules: Array<
+        | InstanceType<typeof xbull.xBullModule>
+        | InstanceType<typeof albedo.AlbedoModule>
+        | InstanceType<typeof lobstr.LobstrModule>
+        | InstanceType<typeof hana.HanaModule>
+        | InstanceType<
+            NonNullable<typeof walletConnect>["WalletConnectModule"]
+          >
+      > = [
+        new xbull.xBullModule(),
+        new albedo.AlbedoModule(),
+        new lobstr.LobstrModule(),
+        new hana.HanaModule(),
+      ];
+
+      const ids: Partial<Record<KitWalletId, string>> = {
+        xbull: xbull.XBULL_ID,
+        albedo: albedo.ALBEDO_ID,
+        lobstr: lobstr.LOBSTR_ID,
+        hana: hana.HANA_ID,
+      };
+
+      if (walletConnect && wcEnabled) {
+        const origin =
+          typeof window !== "undefined" ? window.location.origin : "https://payloop.app";
+        modules.push(
+          new walletConnect.WalletConnectModule({
+            url: origin,
+            projectId: config.walletConnectProjectId,
+            method: walletConnect.WalletConnectAllowedMethods.SIGN,
+            description: "PayLoop — Freelancer invoicing on Stellar",
+            name: "PayLoop",
+            icons: [`${origin}/icon.svg`],
+            network,
+          }),
+        );
+        ids["wallet-connect"] = walletConnect.WALLET_CONNECT_ID;
+      }
+
       sdk.StellarWalletsKit.init({
-        modules: [
-          new xbull.xBullModule(),
-          new albedo.AlbedoModule(),
-          new lobstr.LobstrModule(),
-          new hana.HanaModule(),
-        ],
+        modules: modules as unknown as Parameters<
+          typeof sdk.StellarWalletsKit.init
+        >[0]["modules"],
         // Kit's enum values are Stellar network passphrases, so the configured
         // passphrase can be passed through even for custom networks.
-        network: config.networkPassphrase as unknown as Networks,
+        network,
       });
 
       return {
         StellarWalletsKit: sdk.StellarWalletsKit,
         KitEventType: types.KitEventType,
-        ids: {
-          xbull: xbull.XBULL_ID,
-          albedo: albedo.ALBEDO_ID,
-          lobstr: lobstr.LOBSTR_ID,
-          hana: hana.HANA_ID,
-        },
+        ids,
       };
     })().catch((cause) => {
       kitPromise = null;
@@ -76,7 +113,11 @@ const KIT_WALLET_NAMES: Record<KitWalletId, string> = {
   albedo: "Albedo",
   lobstr: "Lobstr",
   hana: "Hana",
+  "wallet-connect": "WalletConnect",
 };
+
+// Keep ISupportedWallet referenced for type compatibility with Kit.
+export type _KitSupportedWallet = ISupportedWallet;
 
 export function createWalletKitAdapter(id: KitWalletId): WalletAdapter {
   const name = KIT_WALLET_NAMES[id];
@@ -87,13 +128,18 @@ export function createWalletKitAdapter(id: KitWalletId): WalletAdapter {
 
     async detect(): Promise<WalletState> {
       if (typeof window === "undefined") return emptyState();
+      if (id === "wallet-connect" && !isWalletConnectEnabled()) {
+        return emptyState();
+      }
       try {
         const { StellarWalletsKit, ids } = await loadKit();
-        StellarWalletsKit.setWallet(ids[id]);
+        const kitId = ids[id];
+        if (!kitId) return emptyState();
+        StellarWalletsKit.setWallet(kitId);
         StellarWalletsKit.setNetwork(config.networkPassphrase as unknown as Networks);
         const { address } = await StellarWalletsKit.getAddress();
         return {
-          // Web wallets such as Albedo are reachable without an extension;
+          // Web and WalletConnect wallets are reachable without an extension;
           // availability is only decided when the user actually connects.
           installed: true,
           address: address || null,
@@ -109,9 +155,18 @@ export function createWalletKitAdapter(id: KitWalletId): WalletAdapter {
       if (typeof window === "undefined") {
         throw new Error(walletErrorMessage("No window", "connect"));
       }
+      if (id === "wallet-connect" && !isWalletConnectEnabled()) {
+        throw new Error(
+          walletErrorMessage("WalletConnect project id is not configured", "connect"),
+        );
+      }
       try {
         const { StellarWalletsKit, ids } = await loadKit();
-        StellarWalletsKit.setWallet(ids[id]);
+        const kitId = ids[id];
+        if (!kitId) {
+          throw new Error("WalletConnect project id is not configured");
+        }
+        StellarWalletsKit.setWallet(kitId);
         StellarWalletsKit.setNetwork(config.networkPassphrase as unknown as Networks);
         const { address } = await StellarWalletsKit.fetchAddress();
         if (!address) throw new Error("No address returned");
@@ -135,9 +190,9 @@ export function createWalletKitAdapter(id: KitWalletId): WalletAdapter {
     },
 
     async getNetwork(): Promise<WalletNetwork> {
-      // None of xBull, Albedo, Lobstr or Hana can report their active network
-      // through SEP-43. Kit is configured with PayLoop's passphrase and every
-      // signing request passes it explicitly, so that is the effective network.
+      // None of xBull, Albedo, Lobstr, Hana or WalletConnect report their active
+      // network through SEP-43. Kit is configured with PayLoop's passphrase and
+      // every signing request passes it explicitly, so that is the effective network.
       return {
         network: config.network,
         networkPassphrase: config.networkPassphrase,
@@ -155,8 +210,13 @@ export function createWalletKitAdapter(id: KitWalletId): WalletAdapter {
 
     async subscribe(listener: (change: WalletChange) => void) {
       if (typeof window === "undefined") return () => {};
+      if (id === "wallet-connect" && !isWalletConnectEnabled()) {
+        return () => {};
+      }
       const { StellarWalletsKit, KitEventType, ids } = await loadKit();
-      StellarWalletsKit.setWallet(ids[id]);
+      const kitId = ids[id];
+      if (!kitId) return () => {};
+      StellarWalletsKit.setWallet(kitId);
 
       let active = true;
       const offState = StellarWalletsKit.on(

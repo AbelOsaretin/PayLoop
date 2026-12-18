@@ -9,6 +9,7 @@ import { formatAmount, formatNaira, fromBaseUnits } from "@/lib/format";
 import { bankByCode } from "@/lib/banks";
 import { BankSelect } from "@/components/BankSelect";
 import { config, NGN_PER_USDC } from "@/lib/config";
+import { getExchangeRate, type RateQuote } from "@/lib/exchange-rates";
 
 // Mocked USDC -> Naira off-ramp. A production build would hand off to a licensed
 // anchor over SEP-24; here we simulate the anchor UX end-to-end so the payout
@@ -34,6 +35,30 @@ export default function WithdrawPage() {
   const [error, setError] = useState<string | null>(null);
   // Fake settlement reference shown on the success screen.
   const [ref, setRef] = useState("");
+  const [rateQuote, setRateQuote] = useState<RateQuote | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getExchangeRate(config.tokenSymbol, "NGN")
+      .then((quote) => {
+        if (active) setRateQuote(quote);
+      })
+      .catch(() => {
+        if (active) {
+          setRateQuote({
+            base: config.tokenSymbol,
+            quote: "NGN",
+            rate: NGN_PER_USDC,
+            source: "fallback-reference",
+            fetchedAt: 0,
+            stale: true,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Load the connected wallet's token balance whenever the address changes.
   // Failures are swallowed on purpose: the balance is only a convenience
@@ -46,11 +71,8 @@ export default function WithdrawPage() {
         .catch(() => {});
   }, [address]);
 
-  // Live Naira estimate at the fixed demo rate; 0 hides the estimate line.
-  // Number("abc") is NaN, which is falsy in the `naira > 0` check below, so
-  // invalid input simply shows no estimate.
-  const naira = amount ? Number(amount) * NGN_PER_USDC : 0;
-  // Display name for the selected bank code ("" if none selected).
+  const activeRate = rateQuote?.rate ?? NGN_PER_USDC;
+  const naira = amount ? Number(amount) * activeRate : 0;
   const bankName = bankByCode(bank)?.name ?? "";
 
   // Validates the form, then starts the simulated settlement. Checks run in
@@ -195,8 +217,16 @@ export default function WithdrawPage() {
                   {formatNaira(naira)}
                 </span>{" "}
                 <span className="text-slate-500">
-                  ({formatNaira(NGN_PER_USDC)}/{config.tokenSymbol})
+                  ({formatNaira(activeRate)}/{config.tokenSymbol})
                 </span>
+                {rateQuote?.stale && (
+                  <span
+                    className="ml-2 inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300"
+                    title="Live exchange-rate providers were unreachable; showing last cached or reference rate."
+                  >
+                    Stale rate
+                  </span>
+                )}
               </p>
             )}
           </div>

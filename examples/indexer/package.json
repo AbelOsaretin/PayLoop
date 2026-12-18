@@ -1,0 +1,18 @@
+{
+  "name": "payloop-indexer-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "EXAMPLE ONLY: Off-chain Soroban event indexer exporting PayLoop invoices to SQLite",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node indexer.mjs",
+    "backfill": "node indexer.mjs --once",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "16.0.1"
+  }
+}

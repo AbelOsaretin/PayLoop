@@ -12,6 +12,19 @@ const VERCEL_ANALYTICS_CONNECT_ORIGINS = [
   "https://va.vercel-scripts.com",
   "https://vitals.vercel-insights.com",
 ];
+const EXCHANGE_RATE_CONNECT_ORIGINS = [
+  "https://open.er-api.com",
+  "https://cdn.jsdelivr.net",
+];
+const WALLETCONNECT_CONNECT_ORIGINS = [
+  "https://relay.walletconnect.com",
+  "wss://relay.walletconnect.com",
+  "https://relay.walletconnect.org",
+  "wss://relay.walletconnect.org",
+  "https://explorer-api.walletconnect.com",
+  "https://verify.walletconnect.com",
+  "https://verify.walletconnect.org",
+];
 
 /**
  * Safely extracts an origin (`scheme://host[:port]`) from a URL string.
@@ -59,7 +72,11 @@ export function buildCspDirectives(env = process.env) {
     sentryOrigin,
     ...SENTRY_INGEST_ORIGINS,
     ...VERCEL_ANALYTICS_CONNECT_ORIGINS,
+    ...EXCHANGE_RATE_CONNECT_ORIGINS,
   ];
+  if ((env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? "").trim()) {
+    connectCandidates.push(...WALLETCONNECT_CONNECT_ORIGINS);
+  }
   if (!isProd) {
     connectCandidates.push("ws:", "wss:");
   }

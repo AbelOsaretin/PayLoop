@@ -2,7 +2,13 @@
 // smart-account wallet spike. Existing Freighter consumers continue to import
 // `web/lib/wallet.ts` unchanged until maintainers approve full integration.
 
-export type WalletKind = "freighter" | "passkey";
+export type WalletId =
+  | "freighter"
+  | "xbull"
+  | "albedo"
+  | "lobstr"
+  | "hana"
+  | "wallet-connect";
 
 export type WalletAccount = {
   kind: WalletKind;

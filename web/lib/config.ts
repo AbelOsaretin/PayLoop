@@ -210,7 +210,19 @@ export const config = {
   tokenSymbol: DEFAULT_TOKEN.symbol,
   tokens,
   turnstileSiteKey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "",
+  // Public Reown / WalletConnect Cloud project ID. Leave unset to keep
+  // WalletConnect disabled (feature-flagged off by default). Never store a
+  // private key or secret here.
+  walletConnectProjectId: (
+    process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? ""
+  ).trim(),
 } as const;
+
+export function isWalletConnectEnabled(
+  projectId: string = config.walletConnectProjectId,
+): boolean {
+  return projectId.trim().length > 0;
+}
 
 export const configErrors: readonly string[] = validateConfig({
   NEXT_PUBLIC_CONTRACT_ID: process.env.NEXT_PUBLIC_CONTRACT_ID,
