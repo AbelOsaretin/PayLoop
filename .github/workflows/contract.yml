@@ -18,6 +18,11 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/contract.yml"
   workflow_dispatch:
+    inputs:
+      run_mutants:
+        description: "Run cargo-mutants mutation testing job"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,7 +46,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
           targets: wasm32v1-none
 
       - name: Cache cargo
@@ -99,8 +104,41 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Coverage
+        run: |
+          cargo llvm-cov --locked --lcov --output-path lcov.info
+          summary="$(cargo llvm-cov report --summary-only)"
+          echo "$summary"
+          {
+            echo "### Contract code coverage"
+            echo ""
+            echo '```text'
+            echo "$summary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract-coverage-lcov
+          path: contracts/lcov.info
+          if-no-files-found: error
+
       - name: Build optimized wasm
         run: stellar contract build --locked
+
+      - name: Verify contract ABI snapshot
+        run: |
+          stellar contract info interface \
+            --wasm target/wasm32v1-none/release/payloop_invoice.wasm \
+            --output json-formatted > target/abi.generated.json
+          if ! diff -u invoice/abi.json target/abi.generated.json; then
+            echo "::error::Contract ABI changed! If this interface change is intentional, regenerate contracts/invoice/abi.json (see docs/TESTING.md)."
+            exit 1
+          fi
 
       - name: Report wasm size
         run: |
@@ -143,3 +181,49 @@ jobs:
           name: payloop-invoice-wasm
           path: contracts/target/wasm32v1-none/release/payloop_invoice.wasm
           if-no-files-found: error
+
+  mutation-test:
+    name: cargo-mutants (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_mutants == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@cargo-mutants
+
+      - name: Run cargo-mutants
+        run: |
+          cargo mutants --package payloop-invoice --file invoice/src/lib.rs --output mutants.out || true
+          if [ -f mutants.out/missed.txt ]; then
+            {
+              echo "### Mutation testing summary"
+              echo ""
+              echo "Missed mutants:"
+              echo '```text'
+              cat mutants.out/missed.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload mutation testing report
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract-mutants-report
+          path: contracts/mutants.out
+          if-no-files-found: warn
