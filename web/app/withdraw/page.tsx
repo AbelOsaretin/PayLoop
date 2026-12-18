@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useWallet } from "@/components/WalletProvider";
 import { ConnectPrompt } from "@/components/ConnectPrompt";
 import { Alert, Spinner } from "@/components/ui";
@@ -10,6 +10,31 @@ import { bankByCode } from "@/lib/banks";
 import { BankSelect } from "@/components/BankSelect";
 import { config, NGN_PER_USDC } from "@/lib/config";
 import { getExchangeRate, type RateQuote } from "@/lib/exchange-rates";
+
+import {
+  getSafeLocalStorageItem,
+  removeSafeLocalStorageItem,
+  setSafeLocalStorageItem,
+} from "@/lib/safe-storage";
+import {
+  MOCK_SETTLEMENT_MS,
+  isNuban,
+  maskAccount,
+  rememberAccount,
+  settleMockWithdrawals,
+  updateWithdrawalHistory,
+  type SavedAccount,
+  type WithdrawalAttempt,
+} from "@/lib/withdrawal-data";
+
+function loadList<T>(key: string): T[] {
+  try {
+    const value: unknown = JSON.parse(getSafeLocalStorageItem(key) ?? "[]");
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
 
 // Mocked USDC -> Naira off-ramp. A production build would hand off to a licensed
 // anchor over SEP-24; here we simulate the anchor UX end-to-end so the payout
@@ -23,6 +48,72 @@ type Stage = "form" | "processing" | "done";
 
 export default function WithdrawPage() {
   const { address } = useWallet();
+  return <WithdrawalForm key={address ?? "disconnected"} address={address} />;
+}
+
+function WithdrawalForm({ address }: { address: string | null }) {
+  const scope = `payloop.withdraw.${config.network}.${address}`;
+  const historyKey = `${scope}.history`;
+  const accountsKey = `${scope}.accounts`;
+  const [history, setHistory] = useState<WithdrawalAttempt[]>([]);
+  const [accounts, setAccounts] = useState<SavedAccount[]>([]);
+  const [saved, setSaved] = useState(false);
+  const [accountStorageError, setAccountStorageError] = useState("");
+  const pending = useRef(false);
+  useEffect(() => {
+    if (!address) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function refreshHistory() {
+      clearTimeout(timer);
+      const stored = loadList<WithdrawalAttempt>(historyKey).slice(0, 20);
+      const now = Date.now();
+      const settled = settleMockWithdrawals(stored, now);
+      if (settled !== stored)
+        setSafeLocalStorageItem(historyKey, JSON.stringify(settled));
+      setHistory(settled);
+      const due = Math.min(
+        ...settled
+          .filter(({ status }) => status === "processing")
+          .map(({ time }) => time + MOCK_SETTLEMENT_MS),
+      );
+      if (Number.isFinite(due))
+        timer = setTimeout(refreshHistory, Math.max(0, due - now));
+    }
+    function refreshAccounts() {
+      setAccounts(
+        loadList<SavedAccount>(accountsKey).filter(
+          (account) =>
+            account &&
+            bankByCode(account.bank) &&
+            isNuban(account.bank, account.number),
+        ),
+      );
+    }
+    refreshHistory();
+    refreshAccounts();
+    function sync(event: StorageEvent) {
+      if (!event.key || event.key === historyKey) refreshHistory();
+      if (!event.key || event.key === accountsKey) refreshAccounts();
+    }
+    window.addEventListener("storage", sync);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("storage", sync);
+    };
+  }, [address, accountsKey, historyKey]);
+
+  function storeAccounts(next: SavedAccount[]) {
+    const value = next.length ? JSON.stringify(next) : null;
+    if (value !== null) setSafeLocalStorageItem(accountsKey, value);
+    else removeSafeLocalStorageItem(accountsKey);
+    const stored = getSafeLocalStorageItem(accountsKey) === value;
+    setAccountStorageError(
+      stored ? "" : "Could not update saved accounts in this browser.",
+    );
+    if (stored) setAccounts(next);
+    return stored;
+  }
+
   // On-chain token balance in base units (bigint). null = not loaded yet (or
   // the fetch failed); the UI shows "—" and skips the balance check then.
   const [balance, setBalance] = useState<bigint | null>(null);
@@ -77,6 +168,11 @@ export default function WithdrawPage() {
 
   // Validates the form, then starts the simulated settlement. Checks run in
   // order and stop at the first problem so the user sees one error at a time.
+  function clearHistory() {
+    removeSafeLocalStorageItem(historyKey);
+    setHistory(updateWithdrawalHistory(history, { type: "clear" }));
+  }
+
   function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -92,27 +188,58 @@ export default function WithdrawPage() {
       setError("Amount exceeds your available balance.");
       return;
     }
-    // Strip non-digits first so spaces/dashes don't count toward the length.
-    // Note: this only enforces "at least 10 digits" (the input's maxLength
-    // caps it at 10); there is no bank-side account name/number resolution.
-    if (accountNo.replace(/\D/g, "").length < 10) {
-      setError("Enter a valid 10-digit account number.");
-      return;
-    }
-    if (!bank) {
+    if (!bankName) {
       setError("Select your bank.");
       return;
     }
+    if (!isNuban(bank, accountNo)) {
+      setError("Enter a valid 10-digit NUBAN for the selected bank.");
+      return;
+    }
+    if (pending.current) return;
+    pending.current = true;
+    setSaved(false);
+    const id = crypto.randomUUID();
+    const attempt: WithdrawalAttempt = {
+      id,
+      amount: String(n),
+      bank,
+      time: Date.now(),
+      token: config.tokenSymbol,
+      status: "processing",
+    };
+    const started = updateWithdrawalHistory(
+      getSafeLocalStorageItem(historyKey) === null
+        ? history
+        : loadList<WithdrawalAttempt>(historyKey),
+      { type: "start", attempt },
+    );
+    setSafeLocalStorageItem(historyKey, JSON.stringify(started));
+    setHistory(started);
     setStage("processing");
-    // Simulate anchor settlement time.
-    // NOTE: the timer is never cleared, so leaving the page mid-processing
-    // triggers state updates on an unmounted component. Harmless in a demo,
-    // but store the id and clear it in an effect cleanup for production.
+
+    // Allow the simulated settlement to finish even if the user changes pages.
     setTimeout(() => {
-      // Time-based base-36 string: unique enough for a demo reference only.
-      setRef(`PL-${Date.now().toString(36).toUpperCase()}`);
+      const current = loadList<WithdrawalAttempt>(historyKey);
+      const settled = updateWithdrawalHistory(current, {
+        type: "status",
+        id,
+        status: "succeeded",
+      });
+      if (settled.some((item) => item.id === id)) {
+        setSafeLocalStorageItem(historyKey, JSON.stringify(settled));
+      }
+      setHistory((previous) =>
+        updateWithdrawalHistory(previous, {
+          type: "status",
+          id,
+          status: "succeeded",
+        }),
+      );
+      setRef(`PL-${id.slice(0, 8).toUpperCase()}`);
       setStage("done");
-    }, 2200);
+      pending.current = false;
+    }, MOCK_SETTLEMENT_MS);
   }
 
   return (
@@ -146,10 +273,7 @@ export default function WithdrawPage() {
           <div>
             <p className="text-xl font-bold">Withdrawal initiated</p>
             <p className="mt-1 text-sm text-slate-400">
-              {/* Only the last 4 digits of the account are echoed back.
-                  NOTE: `bank` is the raw code (e.g. "044"); the `bankName`
-                  computed above is probably what should be shown here. */}
-              ₦{naira.toLocaleString()} is on its way to your {bank} account
+              {formatNaira(naira)} simulated payout to {bankName}, account
               ending {accountNo.slice(-4)}.
             </p>
           </div>
@@ -157,6 +281,23 @@ export default function WithdrawPage() {
             <span className="text-slate-500">Reference</span>{" "}
             <span className="font-mono">{ref}</span>
           </div>
+          <button
+            type="button"
+            className="btn-ghost w-full"
+            disabled={saved}
+            onClick={() => {
+              setSaved(
+                storeAccounts(
+                  rememberAccount(loadList<SavedAccount>(accountsKey), {
+                    bank,
+                    number: accountNo,
+                  }),
+                ),
+              );
+            }}
+          >
+            {saved ? "Account saved" : "Save this account on this device"}
+          </button>
           {/* Reset the form for another withdrawal. Does not refresh the
               balance, so "Available" may be stale until the page reloads. */}
           <button
@@ -231,6 +372,56 @@ export default function WithdrawPage() {
             )}
           </div>
 
+          {accounts.length > 0 && (
+            <fieldset disabled={stage === "processing"} className="space-y-2">
+              <legend className="label">Recent bank accounts</legend>
+              {accounts.map((account) => (
+                <div
+                  key={`${account.bank}:${account.number}`}
+                  className="flex flex-wrap justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => {
+                      if (
+                        !bankByCode(account.bank) ||
+                        !isNuban(account.bank, account.number)
+                      ) {
+                        setError(
+                          "This saved account no longer passes the NUBAN check.",
+                        );
+                        return;
+                      }
+                      setError(null);
+                      setBank(account.bank);
+                      setAccountNo(account.number);
+                    }}
+                  >
+                    {bankByCode(account.bank)?.name}{" "}
+                    {maskAccount(account.number)}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    aria-label={`Remove ${bankByCode(account.bank)?.name} account ending ${account.number.slice(-4)}`}
+                    onClick={() =>
+                      storeAccounts(accounts.filter((item) => item !== account))
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => storeAccounts([])}
+              >
+                Clear all saved accounts
+              </button>
+            </fieldset>
+          )}
           <div>
             <label className="label" htmlFor="bank">
               Bank
@@ -248,16 +439,13 @@ export default function WithdrawPage() {
             <label className="label" htmlFor="acct">
               Account number
             </label>
-            {/* Nigerian NUBAN account numbers are 10 digits. inputMode only
-                brings up the numeric keypad; it doesn't block letters, which
-                is why submit() strips non-digits before checking length. */}
             <input
               id="acct"
               className="input"
               inputMode="numeric"
-              placeholder="0123456789"
+              placeholder="10-digit account number"
               value={accountNo}
-              onChange={(e) => setAccountNo(e.target.value)}
+              onChange={(e) => setAccountNo(e.target.value.replace(/\D/g, ""))}
               maxLength={10}
               disabled={stage === "processing"}
             />
@@ -281,6 +469,58 @@ export default function WithdrawPage() {
             )}
           </button>
         </form>
+      )}
+      {accountStorageError && <Alert kind="error">{accountStorageError}</Alert>}
+      {address && (
+        <section className="card space-y-3" aria-label="Withdrawal history">
+          <h2 className="font-semibold">Withdrawal history</h2>
+          {history.length ? (
+            <ul className="space-y-2 text-sm">
+              {history.map((attempt) => (
+                <li
+                  key={attempt.id}
+                  className="flex flex-wrap justify-between gap-x-2"
+                >
+                  <span>
+                    {attempt.amount} {attempt.token} ·{" "}
+                    {bankByCode(attempt.bank)?.name ?? attempt.bank}
+                  </span>
+                  <span className="capitalize">{attempt.status}</span>
+                  <time
+                    dateTime={new Date(attempt.time).toISOString()}
+                    className="w-full text-xs text-slate-400"
+                  >
+                    {new Date(attempt.time).toLocaleString()}
+                  </time>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-slate-400">
+              No withdrawal attempts on this device.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="btn-ghost"
+              disabled={!history.length}
+              onClick={clearHistory}
+            >
+              Clear history
+            </button>
+            <button
+              className="btn-ghost"
+              onClick={() => {
+                clearHistory();
+                storeAccounts([]);
+                setSaved(false);
+                if (stage === "form") setAccountNo("");
+              }}
+            >
+              Clear local data
+            </button>
+          </div>
+        </section>
       )}
     </div>
   );

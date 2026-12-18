@@ -8,7 +8,8 @@ const USDC = "CUSDC";
 const EURC = "CEURC";
 
 // Unix seconds for a local date and time, matching how the range is built.
-const at = (y, m, d, h = 12) => BigInt(Math.floor(new Date(y, m - 1, d, h).getTime() / 1000));
+const at = (y, m, d, h = 12) =>
+  BigInt(Math.floor(new Date(y, m - 1, d, h).getTime() / 1000));
 
 const invoice = (id, over = {}) => ({
   id: String(id),
@@ -63,7 +64,10 @@ test("includes only paid invoices where the wallet is the freelancer", () => {
     invoice(3, { freelancer: OTHER, client: ME }),
   ];
   const s = buildStatement(invoices, ME, range("2026-03-01", "2026-03-31"));
-  assert.deepEqual(s.rows.map((r) => r.id), ["1"]);
+  assert.deepEqual(
+    s.rows.map((r) => r.id),
+    ["1"],
+  );
 });
 
 test("range edges are inclusive of both days and exclusive of the next", () => {
@@ -74,7 +78,10 @@ test("range edges are inclusive of both days and exclusive of the next", () => {
     invoice(4, { paidAt: at(2026, 4, 1, 0) }),
   ];
   const s = buildStatement(invoices, ME, range("2026-03-01", "2026-03-31"));
-  assert.deepEqual(s.rows.map((r) => r.id), ["2", "3"]);
+  assert.deepEqual(
+    s.rows.map((r) => r.id),
+    ["2", "3"],
+  );
 });
 
 test("rows are oldest first, ties broken by invoice id", () => {
@@ -84,7 +91,10 @@ test("rows are oldest first, ties broken by invoice id", () => {
     invoice(2, { paidAt: at(2026, 3, 10) }),
   ];
   const s = buildStatement(invoices, ME, range("2026-03-01", "2026-03-31"));
-  assert.deepEqual(s.rows.map((r) => r.id), ["2", "3", "5"]);
+  assert.deepEqual(
+    s.rows.map((r) => r.id),
+    ["2", "3", "5"],
+  );
 });
 
 test("totals add up per token and equal the sum of the rows", () => {
@@ -99,7 +109,10 @@ test("totals add up per token and equal the sum of the rows", () => {
     { token: EURC, amount: 40n },
   ]);
   const rowSum = s.rows.reduce((sum, r) => sum + r.amount, 0n);
-  assert.equal(s.totals.reduce((sum, t) => sum + t.amount, 0n), rowSum);
+  assert.equal(
+    s.totals.reduce((sum, t) => sum + t.amount, 0n),
+    rowSum,
+  );
 });
 
 test("an empty range gives no rows and no totals", () => {
@@ -111,24 +124,67 @@ test("an empty range gives no rows and no totals", () => {
 
 test("no invoices at all is handled", () => {
   const s = buildStatement([], ME, range("2026-03-01", "2026-03-31"));
-  assert.deepEqual(s, { rows: [], totals: [], undated: 0 });
+  assert.deepEqual(s, { rows: [], totals: [], groups: [], undated: 0 });
 });
 
 test("paid invoices without a paid date are counted, not silently dropped", () => {
-  const s = buildStatement([invoice(1, { paidAt: 0n })], ME, range("2026-03-01", "2026-03-31"));
+  const s = buildStatement(
+    [invoice(1, { paidAt: 0n })],
+    ME,
+    range("2026-03-01", "2026-03-31"),
+  );
   assert.deepEqual(s.rows, []);
   assert.equal(s.undated, 1);
 });
 
 test("does not change the input list", () => {
-  const invoices = [invoice(2, { paidAt: at(2026, 3, 20) }), invoice(1, { paidAt: at(2026, 3, 10) })];
+  const invoices = [
+    invoice(2, { paidAt: at(2026, 3, 20) }),
+    invoice(1, { paidAt: at(2026, 3, 10) }),
+  ];
   buildStatement(invoices, ME, range("2026-03-01", "2026-03-31"));
-  assert.deepEqual(invoices.map((i) => i.id), ["2", "1"]);
+  assert.deepEqual(
+    invoices.map((i) => i.id),
+    ["2", "1"],
+  );
 });
 
 // ── title ───────────────────────────────────────────────────────────────────
 
 test("statementTitle is a filename-safe title", () => {
-  assert.equal(statementTitle("2026-01-01", "2026-03-31"), "PayLoop-Income-Statement-2026-01-01-to-2026-03-31");
-  assert.equal(statementTitle("../x", "2026/03"), "PayLoop-Income-Statement--to-202603");
+  assert.equal(
+    statementTitle("2026-01-01", "2026-03-31"),
+    "PayLoop-Income-Statement-2026-01-01-to-2026-03-31",
+  );
+  assert.equal(
+    statementTitle("../x", "2026/03"),
+    "PayLoop-Income-Statement--to-202603",
+  );
+});
+
+test("groups rows and client subtotals independently by token", () => {
+  const statement = buildStatement(
+    [
+      invoice(1),
+      invoice(2, { token: EURC }),
+      invoice(3, { client: "GTHIRD" }),
+      invoice(4, { amount: 50n }),
+    ],
+    ME,
+    range("2026-03-01", "2026-03-31"),
+  );
+  assert.deepEqual(
+    statement.groups.map((group) => group.rows.map((row) => row.id)),
+    [["1", "3", "4"], ["2"]],
+  );
+  assert.deepEqual(
+    statement.groups.map((group) => group.clients),
+    [
+      [
+        { client: OTHER, amount: 150n },
+        { client: "GTHIRD", amount: 100n },
+      ],
+      [{ client: OTHER, amount: 100n }],
+    ],
+  );
 });

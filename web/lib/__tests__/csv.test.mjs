@@ -16,15 +16,15 @@ test("toCsv prepends UTF-8 BOM and quotes every field", () => {
 });
 
 test("toCsv preserves Naira and other Unicode characters", () => {
-  const csv = toCsv([["currency", "note"], ["₦", "PayLoop — résumé"]]);
+  const csv = toCsv([
+    ["currency", "note"],
+    ["₦", "PayLoop — résumé"],
+  ]);
   assert.equal(csv, '\uFEFF"currency","note"\n"₦","PayLoop — résumé"');
 });
 
 test("toCsv doubles internal quotes and handles commas and newlines", () => {
-  const csv = toCsv([
-    ["description"],
-    ['Design "v2", phase 1\nwith notes'],
-  ]);
+  const csv = toCsv([["description"], ['Design "v2", phase 1\nwith notes']]);
   assert.equal(
     csv,
     '\uFEFF"description"\n"Design ""v2"", phase 1\nwith notes"',
@@ -43,7 +43,11 @@ test("toCsv neutralizes formula-injection prefixes", () => {
 
   for (const payload of payloads) {
     const cell = escapeCsvCell(payload);
-    assert.equal(cell.startsWith('"\''), true, `expected prefix for ${payload}`);
+    assert.equal(
+      cell.startsWith("\"'"),
+      true,
+      `expected prefix for ${payload}`,
+    );
   }
 
   const csv = toCsv([
@@ -63,4 +67,15 @@ test("toCsv handles nullish, numeric, bigint, and boolean values", () => {
 
 test("toCsv handles empty rows array", () => {
   assert.equal(toCsv([]), "\uFEFF");
+});
+
+test("parseCsv handles BOM, CRLF, escaped quotes, and multiline cells", async () => {
+  const { parseCsv } = await import("../csv.ts");
+  assert.deepEqual(parseCsv('\uFEFFa,b\r\n"x,""y""","two\nlines"\r\n'), [
+    ["a", "b"],
+    ['x,"y"', "two\nlines"],
+  ]);
+  assert.deepEqual(parseCsv('a,\n""'), [["a", ""], [""]]);
+  assert.throws(() => parseCsv('a,"broken'), /Unclosed quote/);
+  assert.throws(() => parseCsv('"closed"suffix'), /Unexpected character/);
 });
