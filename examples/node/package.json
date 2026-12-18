@@ -9,7 +9,8 @@
   },
   "scripts": {
     "read": "node payloop.mjs read",
-    "create": "node payloop.mjs create"
+    "create": "node payloop.mjs create",
+    "test": "node --test test.mjs"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "16.0.1"

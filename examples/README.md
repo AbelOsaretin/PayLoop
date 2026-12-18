@@ -22,7 +22,7 @@ and mirrors the `Invoice` and `InvoiceStatus` types. Build it:
 
 ```bash
 cd examples/rust-cross-contract
-cargo build --target wasm32v1-none --release
+stellar contract build
 ```
 
 Deploy it and call it with the Stellar CLI, passing the PayLoop contract
@@ -59,8 +59,14 @@ another deployment. Amounts are written in whole tokens (the default token has
 7 decimals). The script never reads or stores a key except from the
 `STELLAR_SECRET` environment variable.
 
-## Status
+## Checks
 
-These examples were written against the contract source and the web app's
-client code. They have **not** been built or run in CI, which does not cover
-`examples/`. Report anything that does not work as written.
+`.github/workflows/examples.yml` runs on pull requests that touch `examples/`.
+It builds the Rust example to wasm and tests the Node script against mocked RPC
+responses, so it does not prove the calls work against a live network. To run
+the same checks locally:
+
+```bash
+cd examples/node && npm install && npm test
+cd ../rust-cross-contract && stellar contract build
+```

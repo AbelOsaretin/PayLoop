@@ -2,6 +2,8 @@
 // The RPC access stays in contract.ts; this module only orchestrates ids so the
 // failure and cap behaviour can be tested without a Stellar node.
 
+import { createCallCache } from "./call-cache.ts";
+
 export type InvoiceScanResult<T> = {
   invoices: T[];
   error: string | null;
@@ -36,7 +38,7 @@ function errorMessage(error: unknown): string {
  */
 export async function scanInvoices<T>(
   fetchInvoice: (id: number) => Promise<T | null>,
-  options: ScanOptions = {}
+  options: ScanOptions = {},
 ): Promise<InvoiceScanResult<T>> {
   const startId = options.startId ?? 1;
   const max = options.max ?? 250;
@@ -46,7 +48,9 @@ export async function scanInvoices<T>(
     throw new RangeError("startId must be a positive integer");
   }
   if (!Number.isInteger(max) || max < startId) {
-    throw new RangeError("max must be an integer greater than or equal to startId");
+    throw new RangeError(
+      "max must be an integer greater than or equal to startId",
+    );
   }
   if (!Number.isInteger(batchSize) || batchSize < 1) {
     throw new RangeError("batchSize must be a positive integer");
@@ -69,7 +73,7 @@ export async function scanInvoices<T>(
         } catch (cause) {
           return { id, value: null, error: errorMessage(cause) };
         }
-      })
+      }),
     );
 
     let stop = false;
@@ -101,27 +105,19 @@ export interface ScanCache<T> {
 /**
  * One-entry cache with a TTL. Concurrent callers share the same promise, and
  * a failed load evicts the entry so the next call can retry immediately.
+ * A thin single-key wrapper over the general keyed call-cache.
  */
 export function createScanCache<T>(
   ttlMs: number,
-  now: () => number = Date.now
+  now: () => number = Date.now,
 ): ScanCache<T> {
-  let entry: { expiresAt: number; promise: Promise<T> } | null = null;
-
+  const cache = createCallCache<"scan", T>(ttlMs, now);
   return {
     get(load: () => Promise<T>): Promise<T> {
-      const timestamp = now();
-      if (!entry || entry.expiresAt <= timestamp) {
-        const promise = load();
-        entry = { expiresAt: timestamp + ttlMs, promise };
-        promise.catch(() => {
-          if (entry?.promise === promise) entry = null;
-        });
-      }
-      return entry.promise;
+      return cache.get("scan", load);
     },
     clear(): void {
-      entry = null;
+      cache.clear();
     },
   };
 }

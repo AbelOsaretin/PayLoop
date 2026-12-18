@@ -2,10 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { deriveClientInvoices } from "../client-invoices.ts";
 import { isInvoiceOverdue } from "../invoice-status.ts";
-import {
-  applyWalletChange,
-  isWrongNetwork,
-} from "../wallet-state.ts";
+import { applyWalletChange, isWrongNetwork } from "../wallet-state.ts";
 import {
   getFocusableElements,
   modalAriaProps,
@@ -30,12 +27,20 @@ test("client summary keeps only pending invoices billed to the address", () => {
     invoice({ id: "1", createdAt: 1n }),
     invoice({ id: "2", client: "GOTHER", amount: 900n, createdAt: 2n }),
     invoice({ id: "3", status: "Paid", amount: 700n, createdAt: 3n }),
-    invoice({ id: "4", amount: 250n, createdAt: 4n, dueDate: BigInt(NOW / 1000 - 60) }),
+    invoice({
+      id: "4",
+      amount: 250n,
+      createdAt: 4n,
+      dueDate: BigInt(NOW / 1000 - 60),
+    }),
   ];
 
   const result = deriveClientInvoices(scanned, "GCLIENT", NOW);
 
-  assert.deepEqual(result.invoices.map((item) => item.id), ["4", "1"]);
+  assert.deepEqual(
+    result.invoices.map((item) => item.id),
+    ["4", "1"],
+  );
   assert.equal(result.count, 2);
   assert.equal(result.totalOwed, 350n);
   assert.equal(result.overdueCount, 1);
@@ -49,12 +54,18 @@ test("client summary is empty without a connected address", () => {
 });
 
 test("overdue rule covers pending, dated deadlines only", () => {
-  assert.equal(isInvoiceOverdue(invoice({ dueDate: BigInt(NOW / 1000 - 1) }), NOW), true);
-  assert.equal(isInvoiceOverdue(invoice({ dueDate: BigInt(NOW / 1000 + 60) }), NOW), false);
+  assert.equal(
+    isInvoiceOverdue(invoice({ dueDate: BigInt(NOW / 1000 - 1) }), NOW),
+    true,
+  );
+  assert.equal(
+    isInvoiceOverdue(invoice({ dueDate: BigInt(NOW / 1000 + 60) }), NOW),
+    false,
+  );
   assert.equal(isInvoiceOverdue(invoice(), NOW), false);
   assert.equal(
     isInvoiceOverdue(invoice({ status: "Paid", dueDate: 1n }), NOW),
-    false
+    false,
   );
 });
 
