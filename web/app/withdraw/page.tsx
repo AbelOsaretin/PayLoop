@@ -14,18 +14,31 @@ import { config, NGN_PER_USDC } from "@/lib/config";
 // anchor over SEP-24; here we simulate the anchor UX end-to-end so the payout
 // story is complete for the demo. No real funds move.
 
+// The three screens of the flow:
+// - "form":       the user fills in amount, bank and account number
+// - "processing": the (simulated) anchor is settling; inputs are locked
+// - "done":       success receipt with a reference number
 type Stage = "form" | "processing" | "done";
 
 export default function WithdrawPage() {
   const { address } = useWallet();
+  // On-chain token balance in base units (bigint). null = not loaded yet (or
+  // the fetch failed); the UI shows "—" and skips the balance check then.
   const [balance, setBalance] = useState<bigint | null>(null);
+  // Form fields are kept as raw strings and parsed/validated on submit.
   const [amount, setAmount] = useState("");
+  // Bank NIBSS code (e.g. "044"), not the display name.
   const [bank, setBank] = useState("");
   const [accountNo, setAccountNo] = useState("");
   const [stage, setStage] = useState<Stage>("form");
   const [error, setError] = useState<string | null>(null);
+  // Fake settlement reference shown on the success screen.
   const [ref, setRef] = useState("");
 
+  // Load the connected wallet's token balance whenever the address changes.
+  // Failures are swallowed on purpose: the balance is only a convenience
+  // (the "Available" line, the Max button and the over-balance check), so the
+  // form stays usable without it.
   useEffect(() => {
     if (address)
       getTokenBalance(address)
@@ -33,21 +46,33 @@ export default function WithdrawPage() {
         .catch(() => {});
   }, [address]);
 
+  // Live Naira estimate at the fixed demo rate; 0 hides the estimate line.
+  // Number("abc") is NaN, which is falsy in the `naira > 0` check below, so
+  // invalid input simply shows no estimate.
   const naira = amount ? Number(amount) * NGN_PER_USDC : 0;
+  // Display name for the selected bank code ("" if none selected).
   const bankName = bankByCode(bank)?.name ?? "";
 
+  // Validates the form, then starts the simulated settlement. Checks run in
+  // order and stop at the first problem so the user sees one error at a time.
   function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     const n = Number(amount);
+    // Rejects empty, non-numeric (NaN), Infinity, zero and negative amounts.
     if (!Number.isFinite(n) || n <= 0) {
       setError("Enter an amount greater than zero.");
       return;
     }
+    // Only checked once the balance has loaded. fromBaseUnits converts the
+    // bigint base-unit balance to a decimal string for comparison.
     if (balance !== null && n > Number(fromBaseUnits(balance))) {
       setError("Amount exceeds your available balance.");
       return;
     }
+    // Strip non-digits first so spaces/dashes don't count toward the length.
+    // Note: this only enforces "at least 10 digits" (the input's maxLength
+    // caps it at 10); there is no bank-side account name/number resolution.
     if (accountNo.replace(/\D/g, "").length < 10) {
       setError("Enter a valid 10-digit account number.");
       return;
@@ -58,7 +83,11 @@ export default function WithdrawPage() {
     }
     setStage("processing");
     // Simulate anchor settlement time.
+    // NOTE: the timer is never cleared, so leaving the page mid-processing
+    // triggers state updates on an unmounted component. Harmless in a demo,
+    // but store the id and clear it in an effect cleanup for production.
     setTimeout(() => {
+      // Time-based base-36 string: unique enough for a demo reference only.
       setRef(`PL-${Date.now().toString(36).toUpperCase()}`);
       setStage("done");
     }, 2200);
@@ -74,11 +103,17 @@ export default function WithdrawPage() {
         </p>
       </div>
 
+      {/* Always visible so nobody mistakes the simulation for a real payout */}
       <Alert kind="info">
         Demo anchor: this simulates a licensed off-ramp (SEP-24). No real bank
         transfer occurs and no on-chain funds move.
       </Alert>
 
+      {/* Three mutually exclusive views:
+          1. no wallet -> connect prompt
+          2. stage "done" -> success receipt
+          3. otherwise -> the withdrawal form (also shown while "processing",
+             with inputs disabled) */}
       {!address ? (
         <ConnectPrompt message="Connect your wallet to withdraw." />
       ) : stage === "done" ? (
@@ -89,6 +124,9 @@ export default function WithdrawPage() {
           <div>
             <p className="text-xl font-bold">Withdrawal initiated</p>
             <p className="mt-1 text-sm text-slate-400">
+              {/* Only the last 4 digits of the account are echoed back.
+                  NOTE: `bank` is the raw code (e.g. "044"); the `bankName`
+                  computed above is probably what should be shown here. */}
               ₦{naira.toLocaleString()} is on its way to your {bank} account
               ending {accountNo.slice(-4)}.
             </p>
@@ -97,6 +135,8 @@ export default function WithdrawPage() {
             <span className="text-slate-500">Reference</span>{" "}
             <span className="font-mono">{ref}</span>
           </div>
+          {/* Reset the form for another withdrawal. Does not refresh the
+              balance, so "Available" may be stale until the page reloads. */}
           <button
             className="btn-ghost w-full"
             onClick={() => {
@@ -111,6 +151,7 @@ export default function WithdrawPage() {
         </div>
       ) : (
         <form onSubmit={submit} className="card space-y-4">
+          {/* Spendable balance; "—" while loading or if the fetch failed */}
           <div className="flex items-center justify-between text-sm">
             <span className="text-slate-400">Available</span>
             <span className="font-semibold">
@@ -124,11 +165,15 @@ export default function WithdrawPage() {
               <label className="label" htmlFor="amt">
                 Amount ({config.tokenSymbol})
               </label>
+              {/* Fills the amount with the entire balance. Disabled until the
+                  balance is known, and while processing. */}
               <button
                 type="button"
                 className="mb-1 text-xs font-medium text-brand-400 hover:text-brand-300 disabled:text-slate-600"
                 disabled={balance === null || stage === "processing"}
-                onClick={() => balance !== null && setAmount(fromBaseUnits(balance))}
+                onClick={() =>
+                  balance !== null && setAmount(fromBaseUnits(balance))
+                }
               >
                 Max
               </button>
@@ -142,6 +187,7 @@ export default function WithdrawPage() {
               onChange={(e) => setAmount(e.target.value)}
               disabled={stage === "processing"}
             />
+            {/* Live conversion preview at the fixed demo rate */}
             {naira > 0 && (
               <p className="mt-1.5 text-sm text-slate-400">
                 You&apos;ll receive ≈{" "}
@@ -159,6 +205,7 @@ export default function WithdrawPage() {
             <label className="label" htmlFor="bank">
               Bank
             </label>
+            {/* Value is the bank code; see src/lib/banks.ts */}
             <BankSelect
               id="bank"
               value={bank}
@@ -171,6 +218,9 @@ export default function WithdrawPage() {
             <label className="label" htmlFor="acct">
               Account number
             </label>
+            {/* Nigerian NUBAN account numbers are 10 digits. inputMode only
+                brings up the numeric keypad; it doesn't block letters, which
+                is why submit() strips non-digits before checking length. */}
             <input
               id="acct"
               className="input"
@@ -185,6 +235,8 @@ export default function WithdrawPage() {
 
           {error && <Alert kind="error">{error}</Alert>}
 
+          {/* Locked while the simulated anchor call is in flight to prevent
+              double submissions */}
           <button
             type="submit"
             disabled={stage === "processing"}
