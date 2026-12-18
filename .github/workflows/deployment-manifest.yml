@@ -1,0 +1,45 @@
+name: Deployment manifest
+
+# Checks that the contract/token ids in contracts/deployment.testnet.json,
+# README.md and web/.env.example agree (issue #323), so a stale id in any of
+# them is caught before it sends users to the wrong contract.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "contracts/deployment.testnet.json"
+      - "README.md"
+      - "web/.env.example"
+      - "scripts/validate-deployment-manifest.mjs"
+      - ".github/workflows/deployment-manifest.yml"
+  pull_request:
+    paths:
+      - "contracts/deployment.testnet.json"
+      - "README.md"
+      - "web/.env.example"
+      - "scripts/validate-deployment-manifest.mjs"
+      - ".github/workflows/deployment-manifest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: validate manifest ids
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Validate deployment manifest
+        run: node scripts/validate-deployment-manifest.mjs

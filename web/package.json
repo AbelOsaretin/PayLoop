@@ -11,6 +11,8 @@
     "analyze": "ANALYZE=true next build",
     "start": "next start",
     "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "commitlint": "commitlint --edit",
     "test": "npm run test:vitest && npm run test:node",
     "test:vitest": "vitest run",
     "test:node": "node --test lib/__tests__/**/*.test.mjs",
@@ -29,6 +31,8 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@next/bundle-analyzer": "16.5.1",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/react": "^16.0.0",
