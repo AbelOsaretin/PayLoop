@@ -9,15 +9,13 @@ import { InvoicePreview } from "@/components/InvoiceDocument";
 import { createInvoice, getAllowedTokenIds } from "@/lib/contract";
 import { TxErrorAlert } from "@/components/TxErrorAlert";
 import { describeError, type ErrorView } from "@/lib/errors";
-import { dueDateError, todayDateInputValue } from "@/lib/invoice-helpers";
-import { errorMessage } from "@/lib/async-resource";
+import { BulkInvoices } from "@/components/BulkInvoices";
 import {
   dueDateError,
   dueDateToUnix,
   todayDateInputValue,
 } from "@/lib/invoice-helpers";
 import { toBaseUnits } from "@/lib/format";
-import { dueDateError, todayDateInputValue } from "@/lib/invoice-helpers";
 import { config, getTokenConfig, isConfigured, tokens } from "@/lib/config";
 import { useTokenMeta } from "@/lib/use-token-meta";
 import { trackEvent } from "@/lib/analytics";
@@ -122,6 +120,7 @@ export default function CreatePage() {
     }
   }, [draftRestored, client, amount, description, dueDate, tokenId]);
   const [submitting, setSubmitting] = useState(false);
+  const [bulkRunning, setBulkRunning] = useState(false);
   const [preview, setPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Failure of the create transaction itself (see lib/errors.ts).
@@ -290,6 +289,7 @@ export default function CreatePage() {
   }
 
   async function onSubmit() {
+    if (bulkRunning) return;
     setPreview(false);
     const v = validate();
     if (v) {
@@ -353,6 +353,15 @@ export default function CreatePage() {
           client funds it in the token you choose below.
         </p>
       </div>
+
+      {address && (
+        <BulkInvoices
+          key={address}
+          address={address}
+          disabled={wrongNetwork || submitting || preview}
+          onRunningChange={setBulkRunning}
+        />
+      )}
 
       {result && (
         <Alert kind="success">
@@ -733,7 +742,7 @@ export default function CreatePage() {
             </button>
             <button
               type="submit"
-              disabled={submitting || wrongNetwork}
+              disabled={submitting || wrongNetwork || bulkRunning}
               title={
                 wrongNetwork ? "Switch Freighter to Testnet first" : undefined
               }

@@ -21,6 +21,7 @@ export default function StatementPage() {
   const scan = useInvoiceScan();
   const today = todayDateInputValue();
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
+  const [showClients, setShowClients] = useState(false);
   const [to, setTo] = useState(today);
 
   const parsed = useMemo(() => parseRange(from, to), [from, to]);
@@ -31,7 +32,9 @@ export default function StatementPage() {
 
   const [generatedOn, setGeneratedOn] = useState("");
   useEffect(() => {
-    setGeneratedOn(new Date().toLocaleDateString(undefined, { dateStyle: "long" }));
+    setGeneratedOn(
+      new Date().toLocaleDateString(undefined, { dateStyle: "long" }),
+    );
   }, []);
 
   function print() {
@@ -56,8 +59,8 @@ export default function StatementPage() {
         <div>
           <h1 className="text-2xl font-bold">Income statement</h1>
           <p className="mt-1 text-sm text-slate-400">
-            A printable record of the invoices you were paid for, to share with a bank,
-            landlord or visa office.
+            A printable record of the invoices you were paid for, to share with
+            a bank, landlord or visa office.
           </p>
         </div>
         <ConnectPrompt message="Connect your wallet to build your income statement." />
@@ -74,7 +77,8 @@ export default function StatementPage() {
         <div>
           <h1 className="text-2xl font-bold">Income statement</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Paid invoices where you were the freelancer, for the dates you choose.
+            Paid invoices where you were the freelancer, for the dates you
+            choose.
           </p>
         </div>
         <Link href="/history" className="btn-ghost text-xs">
@@ -109,10 +113,26 @@ export default function StatementPage() {
             onChange={(e) => setTo(e.target.value)}
           />
         </div>
-        <button onClick={scan.retry} disabled={scan.loading} className="btn-ghost text-xs">
+        <button
+          onClick={scan.retry}
+          disabled={scan.loading}
+          className="btn-ghost text-xs"
+        >
           {scan.loading ? <Spinner /> : "Refresh"}
         </button>
-        <button onClick={print} disabled={!canPrint} className="btn-primary ml-auto text-sm">
+        <label className="text-sm">
+          <input
+            type="checkbox"
+            checked={showClients}
+            onChange={(event) => setShowClients(event.target.checked)}
+          />{" "}
+          Show totals by client
+        </label>
+        <button
+          onClick={print}
+          disabled={!canPrint}
+          className="btn-primary ml-auto text-sm"
+        >
           Print / Save as PDF
         </button>
       </div>
@@ -141,69 +161,103 @@ export default function StatementPage() {
           subtitle="Pick a wider range, or wait until a client has paid an invoice."
         />
       ) : statement ? (
-        <section className="print-area invoice-print card space-y-6" aria-label="Income statement">
+        <section
+          className="print-area invoice-print card space-y-6"
+          aria-label="Income statement"
+        >
           <header className="space-y-1">
             <h2 className="text-xl font-bold">PayLoop income statement</h2>
             <p className="text-sm text-slate-400">
               {from} to {to} · Generated {generatedOn || "today"}
             </p>
             <p className="text-sm">
-              Wallet: <span className="break-all font-mono text-xs">{address}</span>
+              Wallet:{" "}
+              <span className="break-all font-mono text-xs">{address}</span>
             </p>
           </header>
 
           <div>
             <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">
-              Total received
+              Payments received
             </h3>
-            {statement.totals.map((t) => (
-              <p key={t.token} className="text-2xl font-bold">
-                <TokenAmount amount={t.amount} tokenId={t.token} />
-              </p>
-            ))}
             <p className="mt-1 text-xs text-slate-400">
-              {statement.rows.length} paid invoice{statement.rows.length === 1 ? "" : "s"}
+              {statement.rows.length} paid invoice
+              {statement.rows.length === 1 ? "" : "s"}
             </p>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-400">
-                  <th className="py-2 pr-3 font-medium">Paid</th>
-                  <th className="py-2 pr-3 font-medium">Invoice</th>
-                  <th className="py-2 pr-3 font-medium">Description</th>
-                  <th className="py-2 pr-3 font-medium">Client</th>
-                  <th className="py-2 text-right font-medium">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {statement.rows.map((row) => (
-                  <tr key={row.id} className="border-b border-white/5 align-top">
-                    <td className="py-2 pr-3 whitespace-nowrap">{formatDate(row.paidAt)}</td>
-                    <td className="py-2 pr-3 whitespace-nowrap">
-                      <span className="font-mono">#{row.id}</span>
-                      <br />
-                      <span className="break-all text-xs text-slate-400">
-                        {origin}/pay/{row.id}
-                      </span>
-                    </td>
-                    <td className="py-2 pr-3">{humanizeDescription(row.description) || "—"}</td>
-                    <td className="py-2 pr-3 font-mono text-xs">{shortAddress(row.client)}</td>
-                    <td className="py-2 text-right whitespace-nowrap">
-                      <TokenAmount amount={row.amount} tokenId={row.token} className="font-semibold" />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {statement.groups.map((group) => (
+            <section key={group.token} className="space-y-2">
+              <h3 className="font-semibold print:break-after-avoid">
+                <TokenAmount amount={group.amount} tokenId={group.token} />
+              </h3>
+              {showClients && (
+                <ul aria-label="Totals by client" className="space-y-1 text-xs">
+                  {group.clients.map(({ client, amount }) => (
+                    <li
+                      key={client}
+                      className="flex flex-wrap justify-between gap-x-3"
+                    >
+                      <span className="break-all font-mono">{client}</span>
+                      <TokenAmount amount={amount} tokenId={group.token} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="overflow-x-auto print:overflow-visible">
+                <table className="w-full text-left text-sm print:text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-400">
+                      <th className="py-2 pr-3 font-medium">Paid</th>
+                      <th className="py-2 pr-3 font-medium">Invoice</th>
+                      <th className="py-2 pr-3 font-medium">Description</th>
+                      <th className="py-2 pr-3 font-medium">Client</th>
+                      <th className="py-2 text-right font-medium">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="border-b border-white/5 align-top print:break-inside-avoid"
+                      >
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          {formatDate(row.paidAt)}
+                        </td>
+                        <td className="py-2 pr-3">
+                          <span className="font-mono">#{row.id}</span>
+                          <br />
+                          <span className="break-all text-xs text-slate-400">
+                            {origin}/pay/{row.id}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-3 [overflow-wrap:anywhere]">
+                          {humanizeDescription(row.description) || "—"}
+                        </td>
+                        <td className="py-2 pr-3 font-mono text-xs">
+                          {shortAddress(row.client)}
+                        </td>
+                        <td className="py-2 text-right whitespace-nowrap">
+                          <TokenAmount
+                            amount={row.amount}
+                            tokenId={row.token}
+                            className="font-semibold"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
 
           <footer className="space-y-1 border-t border-white/10 pt-4 text-xs text-slate-400">
             <p>
-              Every row is a payment recorded on the Stellar {config.network.toLowerCase()} by the
-              PayLoop contract. Open the invoice link above to see it, or check the contract and
-              wallet on the explorer:
+              Every row is a payment recorded on the Stellar{" "}
+              {config.network.toLowerCase()} by the PayLoop contract. Open the
+              invoice link above to see it, or check the contract and wallet on
+              the explorer:
             </p>
             <p className="break-all">
               Contract: {explorer.contract(config.contractId)}
@@ -211,14 +265,16 @@ export default function StatementPage() {
             <p className="break-all">Wallet: {explorer.account(address)}</p>
             {statement.undated > 0 && (
               <p>
-                {statement.undated} paid invoice{statement.undated === 1 ? " has" : "s have"} no
-                recorded payment date and {statement.undated === 1 ? "is" : "are"} not included.
+                {statement.undated} paid invoice
+                {statement.undated === 1 ? " has" : "s have"} no recorded
+                payment date and {statement.undated === 1 ? "is" : "are"} not
+                included.
               </p>
             )}
             {config.network !== "PUBLIC" && (
               <p>
-                This statement is from a test network. It does not show real money and is not
-                proof of income.
+                This statement is from a test network. It does not show real
+                money and is not proof of income.
               </p>
             )}
           </footer>
