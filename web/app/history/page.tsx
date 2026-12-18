@@ -25,7 +25,9 @@ import { fromBaseUnits } from "@/lib/format";
 import { buildCreateInvoiceUrl } from "@/lib/invoice-helpers";
 import { useVirtualScroll } from "@/lib/use-virtual-scroll";
 
+// Filter values. "all" means "no filtering on this dimension".
 type StatusFilter = "all" | "Pending" | "Paid";
+// "freelancer" = invoices the user issued; "client" = invoices the user pays.
 type RoleFilter = "all" | "freelancer" | "client";
 type HistoryFilters = { query: string; status: StatusFilter; role: RoleFilter };
 
@@ -35,6 +37,16 @@ const DEFAULT_FILTERS: HistoryFilters = {
   role: "all",
 };
 
+// Fixed row height (card + gap) in px. The virtual-scroll hook and the two
+// spacer divs below must use the same number, or the scrollbar and the
+// rendered rows will drift apart. If the card layout changes height (e.g. a
+// description wraps to two lines), update this value.
+const ROW_HEIGHT = 136;
+
+// Reads the filters from the current URL's query string so filtered views can
+// be bookmarked and shared. Unknown or tampered values fall back to "all"
+// rather than being trusted. Browser-only: touches `window`, so call it from
+// effects or event handlers, never during server rendering.
 function readFiltersFromLocation(): HistoryFilters {
   const params = new URLSearchParams(window.location.search);
   const status = params.get("status");
@@ -50,6 +62,9 @@ function readFiltersFromLocation(): HistoryFilters {
 // top Level-4 feedback requests ("invoice history", "search and filtering").
 export default function HistoryPage() {
   const { address } = useWallet();
+  // Scans the contract for invoices. `reachedCap` / `scannedThrough` indicate
+  // the scan stopped early at a limit, so the list may be incomplete.
+  // `retry` is aliased to `load` because it doubles as the Refresh action.
   const {
     invoices,
     error,
@@ -60,9 +75,14 @@ export default function HistoryPage() {
   } = useInvoiceScan();
   const [filters, setFilters] = useState<HistoryFilters>(DEFAULT_FILTERS);
   const { query, status, role } = filters;
+  // Invoice currently shown in the PDF preview dialog (null = closed).
   const [preview, setPreview] = useState<Invoice | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
+  // Initialise filters from the URL after mount (not in useState's initial
+  // value) so server and first client render match and avoid a hydration
+  // mismatch. Also re-sync on popstate so the browser Back/Forward buttons
+  // restore earlier filter states, since updateFilters pushes history entries.
   useEffect(() => {
     const syncFromLocation = () => setFilters(readFiltersFromLocation());
     syncFromLocation();
@@ -70,6 +90,8 @@ export default function HistoryPage() {
     return () => window.removeEventListener("popstate", syncFromLocation);
   }, []);
 
+  // Only invoices the connected wallet is a party to. The scan may return
+  // every invoice it found, so this narrows it to the user's own.
   const mine = useMemo(() => {
     if (!address) return [];
     return invoices.filter(
@@ -77,43 +99,68 @@ export default function HistoryPage() {
     );
   }, [invoices, address]);
 
+  // Applies status, role and free-text filters, then sorts newest first.
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return mine
-      .filter((i) => {
-        if (status === "Pending" && i.status !== "Pending") return false;
-        if (status === "Paid" && i.status !== "Paid") return false;
-        if (role === "freelancer" && i.freelancer !== address) return false;
-        if (role === "client" && i.client !== address) return false;
-        if (!q) return true;
-        const counterparty = i.freelancer === address ? i.client : i.freelancer;
-        return (
-          i.id.toLowerCase().includes(q) ||
-          i.description.toLowerCase().includes(q) ||
-          i.freelancer.toLowerCase().includes(q) ||
-          i.client.toLowerCase().includes(q) ||
-          counterparty.toLowerCase().includes(q) ||
-          formatAmount(i.amount, getTokenConfig(i.token).decimals).includes(
-            q,
-          ) ||
-          humanizeDescription(i.description).toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    return (
+      mine
+        .filter((i) => {
+          if (status === "Pending" && i.status !== "Pending") return false;
+          if (status === "Paid" && i.status !== "Paid") return false;
+          if (role === "freelancer" && i.freelancer !== address) return false;
+          if (role === "client" && i.client !== address) return false;
+          // Empty search matches everything.
+          if (!q) return true;
+          // The "other side" of the invoice, relative to the connected user.
+          const counterparty =
+            i.freelancer === address ? i.client : i.freelancer;
+          // Case-insensitive substring match across id, raw and humanized
+          // description, both addresses, and the formatted amount (so typing
+          // "25.50" finds an invoice of 25.50 in the token's own decimals).
+          // The `counterparty` check is redundant with the two address checks
+          // above it, but harmless.
+          return (
+            i.id.toLowerCase().includes(q) ||
+            i.description.toLowerCase().includes(q) ||
+            i.freelancer.toLowerCase().includes(q) ||
+            i.client.toLowerCase().includes(q) ||
+            counterparty.toLowerCase().includes(q) ||
+            formatAmount(i.amount, getTokenConfig(i.token).decimals).includes(
+              q,
+            ) ||
+            humanizeDescription(i.description).toLowerCase().includes(q)
+          );
+        })
+        // createdAt is a bigint, so compare with < rather than subtracting
+        // (a bigint difference can't be returned as a number).
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+    );
   }, [mine, query, status, role, address]);
 
-  // Virtual scroll for large lists
+  // Virtual scroll for large lists: only the rows near the viewport
+  // (startIndex..endIndex, plus `overscan` extra rows each side) are rendered.
+  // NOTE: `scrollContainerRef.current` is read during render, so on the very
+  // first render it is still null. The hook must tolerate that and pick the
+  // element up on a later render, otherwise virtualization won't engage until
+  // something else triggers a re-render.
   const { startIndex, endIndex } = useVirtualScroll({
     itemCount: filtered.length,
-    itemHeight: 136, // approximate height of card + gap
+    itemHeight: ROW_HEIGHT, // approximate height of card + gap
     overscan: 5,
     scrollElement: scrollContainerRef.current,
   });
 
+  // Updates filter state and mirrors it into the URL.
+  // - "push" (default) adds a history entry, so Back undoes a filter click.
+  // - "replace" overwrites the current entry; used for typing in the search
+  //   box so each keystroke doesn't create its own Back-button stop.
+  // Default values are removed from the URL to keep links short and clean.
   function updateFilters(
     next: HistoryFilters,
     historyMode: "push" | "replace" = "push",
   ) {
+    // No-op when nothing changed, so repeated clicks on the active filter
+    // don't pile up duplicate history entries.
     if (
       next.query === filters.query &&
       next.status === filters.status &&
@@ -122,6 +169,7 @@ export default function HistoryPage() {
       return;
     }
     setFilters(next);
+    // Start from the existing query string so unrelated params are kept.
     const params = new URLSearchParams(window.location.search);
     if (next.query) params.set("query", next.query);
     else params.delete("query");
@@ -131,15 +179,20 @@ export default function HistoryPage() {
     else params.set("role", next.role);
 
     const search = params.toString();
+    // Preserve the path and any #hash while swapping the query string.
     const url = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
     if (historyMode === "replace") window.history.replaceState(null, "", url);
     else window.history.pushState(null, "", url);
   }
 
+  // --- Early returns: each handles a state where the list can't be shown ---
+
+  // No contract address configured for this environment.
   if (!isConfigured()) {
     return <Alert kind="info">The contract isn&apos;t configured yet.</Alert>;
   }
 
+  // No wallet connected: history is per-address, so prompt to connect.
   if (!address) {
     return (
       <div className="mx-auto max-w-xl space-y-6">
@@ -156,6 +209,7 @@ export default function HistoryPage() {
 
   return (
     <div className="space-y-6">
+      {/* Page header with a link to the related income statement report */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Invoice history</h1>
@@ -169,17 +223,21 @@ export default function HistoryPage() {
         </Link>
       </div>
 
+      {/* Toolbar: search box, status/role toggle groups, refresh */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <input
           className="input sm:max-w-xs"
           placeholder="Search id, description, address…"
           value={query}
+          // "replace" so typing doesn't flood the Back-button history.
           onChange={(e) =>
             updateFilters({ ...filters, query: e.target.value }, "replace")
           }
           aria-label="Search invoices"
         />
         <div className="flex flex-wrap gap-2">
+          {/* Status toggle group; aria-pressed exposes the active option to
+              screen readers, the ring is the visual equivalent. */}
           {(["all", "Pending", "Paid"] as StatusFilter[]).map((s) => (
             <button
               key={s}
@@ -192,7 +250,9 @@ export default function HistoryPage() {
               {s === "all" ? "All" : s}
             </button>
           ))}
+          {/* Decorative divider between the two groups (hidden on mobile) */}
           <span className="hidden w-px bg-white/10 sm:block" />
+          {/* Role toggle group, labelled from the user's point of view */}
           {(["all", "freelancer", "client"] as RoleFilter[]).map((r) => (
             <button
               key={r}
@@ -210,6 +270,7 @@ export default function HistoryPage() {
             </button>
           ))}
         </div>
+        {/* Re-runs the contract scan; disabled while a scan is in flight */}
         <button
           onClick={load}
           disabled={loading}
@@ -220,6 +281,7 @@ export default function HistoryPage() {
         </button>
       </div>
 
+      {/* Scan progress / error / "list may be incomplete" notices */}
       <ScanStatus
         error={error}
         reachedCap={reachedCap}
@@ -229,6 +291,11 @@ export default function HistoryPage() {
         onRetry={load}
       />
 
+      {/* Body, in priority order:
+          1. first load with nothing yet -> skeleton placeholders
+          2. user has no invoices at all -> onboarding empty state
+          3. filters exclude everything -> "no match" empty state
+          4. otherwise -> the virtualized list */}
       {loading && mine.length === 0 ? (
         <div
           className="space-y-3"
@@ -236,6 +303,8 @@ export default function HistoryPage() {
           aria-live="polite"
           aria-label="Loading invoices"
         >
+          {/* Three pulsing placeholder cards; hidden from screen readers
+              because the wrapper already announces "Loading invoices". */}
           {[0, 1, 2].map((i) => (
             <div
               key={i}
@@ -270,17 +339,23 @@ export default function HistoryPage() {
           }
         />
       ) : (
+        // Scroll container with a capped height; the virtual-scroll hook
+        // watches this element's scroll position.
         <div
           ref={scrollContainerRef}
           className="space-y-3 max-h-[calc(100vh-400px)] overflow-y-auto"
         >
+          {/* Top spacer: stands in for all rows above the rendered window so
+              the scrollbar length and position stay correct. */}
           <div
             style={{
-              height: `${startIndex * 136}px`,
+              height: `${startIndex * ROW_HEIGHT}px`,
             }}
             aria-hidden="true"
           />
+          {/* Render only the visible slice of the filtered list */}
           {filtered.slice(startIndex, endIndex).map((inv) => {
+            // Which side of the invoice is the connected user on?
             const isFreelancer = inv.freelancer === address;
             const counterparty = isFreelancer ? inv.client : inv.freelancer;
             return (
@@ -288,6 +363,7 @@ export default function HistoryPage() {
                 key={inv.id}
                 className="card flex flex-wrap items-center justify-between gap-3"
               >
+                {/* Left: id, badges, description, counterparty and dates */}
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs text-slate-400">
@@ -303,9 +379,11 @@ export default function HistoryPage() {
                     {isFreelancer ? "Client" : "Freelancer"}:{" "}
                     <AddressChip address={counterparty} />
                     {" · "}Created {formatDate(inv.createdAt)}
+                    {/* dueDate is a bigint; 0n means "no due date set" */}
                     {inv.dueDate > 0n && ` · Due ${formatDate(inv.dueDate)}`}
                   </p>
                 </div>
+                {/* Right: amount and per-invoice actions */}
                 <div className="flex items-center gap-2">
                   <TokenAmount
                     amount={inv.amount}
@@ -319,6 +397,9 @@ export default function HistoryPage() {
                   >
                     View
                   </Link>
+                  {/* Pre-fills the create form with this invoice's client,
+                      amount (converted from base units back to a decimal
+                      string) and description. */}
                   <Link
                     href={buildCreateInvoiceUrl({
                       client: inv.client,
@@ -333,6 +414,7 @@ export default function HistoryPage() {
                   >
                     Duplicate
                   </Link>
+                  {/* Opens the preview dialog, from which it can be saved as PDF */}
                   <button
                     onClick={() => setPreview(inv)}
                     className="btn-ghost text-xs"
@@ -340,6 +422,7 @@ export default function HistoryPage() {
                   >
                     PDF
                   </button>
+                  {/* Sharing a payment link only makes sense while unpaid */}
                   {inv.status === "Pending" && (
                     <ShareMenu
                       invoice={inv}
@@ -350,15 +433,18 @@ export default function HistoryPage() {
               </div>
             );
           })}
+          {/* Bottom spacer: stands in for all rows below the rendered window */}
           <div
             style={{
-              height: `${Math.max(0, (filtered.length - endIndex) * 136)}px`,
+              height: `${Math.max(0, (filtered.length - endIndex) * ROW_HEIGHT)}px`,
             }}
             aria-hidden="true"
           />
         </div>
       )}
 
+      {/* PDF preview dialog. confirmLabel is empty so it acts as a read-only
+          preview with no confirm button. */}
       <InvoicePreview
         invoice={preview}
         open={Boolean(preview)}
