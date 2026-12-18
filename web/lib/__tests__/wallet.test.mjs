@@ -3,11 +3,15 @@ import assert from "node:assert/strict";
 import {
   WALLET_OPTIONS,
   getWalletOption,
+  getWalletOptions,
   isWalletId,
 } from "../wallet/registry.ts";
 import {
   WALLET_DECLINED_MESSAGE,
+  WALLET_NOT_CONFIGURED_MESSAGE,
   WALLET_NOT_FOUND_MESSAGE,
+  WALLET_RELAY_MESSAGE,
+  WALLET_SESSION_EXPIRED_MESSAGE,
   WALLET_SIGN_MESSAGE,
   WRONG_NETWORK_MESSAGE,
   walletErrorMessage,
@@ -116,4 +120,38 @@ test("legacy connected flag migrates to the Freighter adapter id", () => {
 test("invalid stored wallet ids are ignored", () => {
   const store = fakeStorage({ [WALLET_STORAGE_KEY]: "not-a-wallet" });
   assert.equal(readStoredWallet(store), null);
+});
+
+test("WalletConnect is feature-flagged behind a non-empty project id", () => {
+  assert.equal(
+    getWalletOptions("").some((option) => option.id === "wallet-connect"),
+    false,
+  );
+  assert.equal(isWalletId("wallet-connect", ""), false);
+
+  const enabled = getWalletOptions("wc-project-123");
+  assert.equal(
+    enabled.some((option) => option.id === "wallet-connect"),
+    true,
+  );
+  assert.equal(isWalletId("wallet-connect", "wc-project-123"), true);
+  assert.equal(getWalletOption("wallet-connect", "wc-project-123").name, "WalletConnect");
+});
+
+test("WalletConnect errors map cleanly without leaking SDK or wallet names", () => {
+  assert.equal(
+    walletErrorMessage("WalletConnect project id is not configured", "connect"),
+    WALLET_NOT_CONFIGURED_MESSAGE,
+  );
+  assert.equal(
+    walletErrorMessage("WalletConnect session expired on mobile", "sign"),
+    WALLET_SESSION_EXPIRED_MESSAGE,
+  );
+  assert.equal(
+    walletErrorMessage("WebSocket relay timed out", "connect"),
+    WALLET_RELAY_MESSAGE,
+  );
+  assert.doesNotMatch(WALLET_SESSION_EXPIRED_MESSAGE, /walletconnect|lobstr|xbull/i);
+  assert.doesNotMatch(WALLET_NOT_CONFIGURED_MESSAGE, /walletconnect|lobstr|xbull/i);
+  assert.doesNotMatch(WALLET_RELAY_MESSAGE, /walletconnect|lobstr|xbull/i);
 });

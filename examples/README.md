@@ -1,7 +1,7 @@
 # PayLoop integration examples
 
-Two small examples of using the PayLoop invoice contract from outside the web
-app. Both default to the public testnet deployment (contract address in the
+Three small examples of using the PayLoop invoice contract from outside the web
+app. All default to the public testnet deployment (contract address in the
 root [README](../README.md)); see each section for how to point them at your
 own. The contract's functions and errors are documented in
 [`contracts/invoice/README.md`](../contracts/invoice/README.md).
@@ -58,6 +58,13 @@ script. Override `PAYLOOP_CONTRACT_ID`, `RPC_URL` and `NETWORK_PASSPHRASE` to us
 another deployment. Amounts are written in whole tokens (the default token has
 7 decimals). The script never reads or stores a key except from the
 `STELLAR_SECRET` environment variable.
+
+## Indexer: exporting invoices to SQLite
+
+[`indexer/`](indexer) is a standalone Node.js example that backfills
+`InvoiceCreated` and `InvoicePaid` events via Soroban RPC `getEvents`, tails new
+ledgers, and writes invoices into a local SQLite database with resume support
+and sample analytical SQL queries. See [`indexer/README.md`](indexer/README.md).
 
 ## Checks
 

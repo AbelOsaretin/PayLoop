@@ -9,6 +9,7 @@ import { formatAmount, formatNaira, fromBaseUnits } from "@/lib/format";
 import { bankByCode } from "@/lib/banks";
 import { BankSelect } from "@/components/BankSelect";
 import { config, NGN_PER_USDC } from "@/lib/config";
+import { getExchangeRate, type RateQuote } from "@/lib/exchange-rates";
 
 // Mocked USDC -> Naira off-ramp. A production build would hand off to a licensed
 // anchor over SEP-24; here we simulate the anchor UX end-to-end so the payout
@@ -25,6 +26,30 @@ export default function WithdrawPage() {
   const [stage, setStage] = useState<Stage>("form");
   const [error, setError] = useState<string | null>(null);
   const [ref, setRef] = useState("");
+  const [rateQuote, setRateQuote] = useState<RateQuote | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getExchangeRate(config.tokenSymbol, "NGN")
+      .then((quote) => {
+        if (active) setRateQuote(quote);
+      })
+      .catch(() => {
+        if (active) {
+          setRateQuote({
+            base: config.tokenSymbol,
+            quote: "NGN",
+            rate: NGN_PER_USDC,
+            source: "fallback-reference",
+            fetchedAt: 0,
+            stale: true,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (address)
@@ -33,7 +58,8 @@ export default function WithdrawPage() {
         .catch(() => {});
   }, [address]);
 
-  const naira = amount ? Number(amount) * NGN_PER_USDC : 0;
+  const activeRate = rateQuote?.rate ?? NGN_PER_USDC;
+  const naira = amount ? Number(amount) * activeRate : 0;
   const bankName = bankByCode(bank)?.name ?? "";
 
   function submit(e: React.FormEvent) {
@@ -149,8 +175,16 @@ export default function WithdrawPage() {
                   {formatNaira(naira)}
                 </span>{" "}
                 <span className="text-slate-500">
-                  ({formatNaira(NGN_PER_USDC)}/{config.tokenSymbol})
+                  ({formatNaira(activeRate)}/{config.tokenSymbol})
                 </span>
+                {rateQuote?.stale && (
+                  <span
+                    className="ml-2 inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300"
+                    title="Live exchange-rate providers were unreachable; showing last cached or reference rate."
+                  >
+                    Stale rate
+                  </span>
+                )}
               </p>
             )}
           </div>

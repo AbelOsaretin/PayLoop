@@ -2,7 +2,13 @@
 // these methods only, so adding a wallet never means touching contract.ts or a
 // page component.
 
-export type WalletId = "freighter" | "xbull" | "albedo" | "lobstr" | "hana";
+export type WalletId =
+  | "freighter"
+  | "xbull"
+  | "albedo"
+  | "lobstr"
+  | "hana"
+  | "wallet-connect";
 
 export type WalletKind = "browser" | "wallet-kit";
 
