@@ -1,0 +1,590 @@
+[
+  {
+    "udt_enum_v0": {
+      "doc": "Lifecycle state of an invoice.",
+      "lib": "",
+      "name": "InvoiceStatus",
+      "cases": [
+        {
+          "doc": "Created and awaiting payment.",
+          "name": "Pending",
+          "value": 0
+        },
+        {
+          "doc": "Funded and settled to the freelancer.",
+          "name": "Paid",
+          "value": 1
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "On-chain invoice record.",
+      "lib": "",
+      "name": "Invoice",
+      "fields": [
+        {
+          "doc": "Payment amount in token base units.",
+          "name": "amount",
+          "type_": "i128"
+        },
+        {
+          "doc": "Designated client address expected to pay.",
+          "name": "client",
+          "type_": "address"
+        },
+        {
+          "doc": "Ledger timestamp (seconds) when the invoice was created.",
+          "name": "created_at",
+          "type_": "u64"
+        },
+        {
+          "doc": "Human-readable description of the billed work.",
+          "name": "description",
+          "type_": "string"
+        },
+        {
+          "doc": "Unix timestamp (seconds) when payment is due.",
+          "name": "due_date",
+          "type_": "u64"
+        },
+        {
+          "doc": "Address that created the invoice and receives payment.",
+          "name": "freelancer",
+          "type_": "address"
+        },
+        {
+          "doc": "Unique 1-based invoice identifier.",
+          "name": "id",
+          "type_": "u64"
+        },
+        {
+          "doc": "Ledger timestamp (seconds) when paid, or `0` while pending.",
+          "name": "paid_at",
+          "type_": "u64"
+        },
+        {
+          "doc": "Current lifecycle status of the invoice.",
+          "name": "status",
+          "type_": {
+            "udt": {
+              "name": "InvoiceStatus"
+            }
+          }
+        },
+        {
+          "doc": "Token contract address used for settlement.",
+          "name": "token",
+          "type_": "address"
+        }
+      ]
+    }
+  },
+  {
+    "udt_error_enum_v0": {
+      "doc": "Contract error codes returned by invoice entrypoints.",
+      "lib": "",
+      "name": "Error",
+      "cases": [
+        {
+          "doc": "Contract storage has not been initialized.",
+          "name": "NotInitialized",
+          "value": 1
+        },
+        {
+          "doc": "No invoice exists with the requested identifier.",
+          "name": "InvoiceNotFound",
+          "value": 3
+        },
+        {
+          "doc": "Invoice has already been paid.",
+          "name": "AlreadyPaid",
+          "value": 4
+        },
+        {
+          "doc": "Invoice amount must be positive.",
+          "name": "InvalidAmount",
+          "value": 5
+        },
+        {
+          "doc": "Description is empty or exceeds the maximum length.",
+          "name": "InvalidDescription",
+          "value": 6
+        },
+        {
+          "doc": "Parties are invalid (for example, freelancer equals client or payer).",
+          "name": "InvalidParties",
+          "value": 7
+        },
+        {
+          "doc": "Payer token balance is lower than the invoice amount.",
+          "name": "InsufficientBalance",
+          "value": 8
+        },
+        {
+          "doc": "Token is not in the contract's allowlist.",
+          "name": "TokenNotAllowed",
+          "value": 9
+        },
+        {
+          "doc": "",
+          "name": "InvalidDueDate",
+          "value": 10
+        }
+      ]
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Event emitted when a new invoice is created.",
+      "lib": "",
+      "name": "InvoiceCreated",
+      "prefix_topics": [
+        "invoice_created"
+      ],
+      "params": [
+        {
+          "doc": "Freelancer who created the invoice.",
+          "name": "freelancer",
+          "type_": "address",
+          "location": "topic_list"
+        },
+        {
+          "doc": "Client named on the invoice.",
+          "name": "client",
+          "type_": "address",
+          "location": "topic_list"
+        },
+        {
+          "doc": "Assigned invoice identifier.",
+          "name": "id",
+          "type_": "u64",
+          "location": "data"
+        },
+        {
+          "doc": "Invoice amount in token base units.",
+          "name": "amount",
+          "type_": "i128",
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Event emitted when an invoice is funded and paid.",
+      "lib": "",
+      "name": "InvoicePaid",
+      "prefix_topics": [
+        "invoice_paid"
+      ],
+      "params": [
+        {
+          "doc": "Freelancer who received the payment.",
+          "name": "freelancer",
+          "type_": "address",
+          "location": "topic_list"
+        },
+        {
+          "doc": "Client named on the invoice.",
+          "name": "client",
+          "type_": "address",
+          "location": "topic_list"
+        },
+        {
+          "doc": "Address that actually funded the payment.",
+          "name": "payer",
+          "type_": "address",
+          "location": "topic_list"
+        },
+        {
+          "doc": "Paid invoice identifier.",
+          "name": "id",
+          "type_": "u64",
+          "location": "data"
+        },
+        {
+          "doc": "Paid amount in token base units.",
+          "name": "amount",
+          "type_": "i128",
+          "location": "data"
+        },
+        {
+          "doc": "Ledger timestamp (seconds) when payment settled.",
+          "name": "paid_at",
+          "type_": "u64",
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Runs once, atomically with deployment. The deployer supplies the admin\nand the payment token as constructor arguments, so there is no window\nbetween deployment and setup where anyone else could initialize the\ninstance with their own admin and token and take it over.\n\nNo authorization is checked here on purpose: the constructor runs\ninside the deployment transaction itself, so only the deployer can\nprovide the arguments. `payment_token` is the default token (test USDC\nSAC on testnet) used when an invoice does not specify its own token,\nand it is the first entry in the allowlist.\n\nDeliberate design decisions: the admin has **no post-initialization\npower** (no rotation, no pausing, no recovery), and the default token is\nimmutable after init — a redeploy is the intended upgrade path. The only\nadmin action added for multi-token support is growing the token\nallowlist; tokens can never be removed from an existing instance.\n\nThis replaces the old separate `initialize` entrypoint, which was a\nsecond transaction after deployment and could be front-run.",
+      "name": "__constructor",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "payment_token",
+          "type_": "address"
+        }
+      ],
+      "outputs": []
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Adds a token contract to the allowlist so invoices can be raised in it.\nThe default token is always present; existing entries are never removed,\nso no previously created invoice can become unfundable.\n\n# Errors\n`NotInitialized` when the contract state is missing (cannot happen on\na deployed instance: construction runs with deployment).",
+      "name": "add_allowed_token",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "token",
+          "type_": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Register a new invoice on-chain using the deployment's default token.\nOnly the freelancer being credited can create their own invoice. Returns\nthe new invoice id. This entrypoint is unchanged from v1 so existing\nclients keep working.\n\n# Arguments\n- `freelancer` — address credited on the invoice; must authorize.\n- `client` — address expected to pay; must differ from `freelancer`.\n- `amount` — payable amount in base units of the default token; must be > 0.\n- `description` — non-empty work description recorded on-chain.\n- `due_date` — Unix seconds, informational (not enforced).\n\n# Errors\n`NotInitialized`, `InvalidAmount`, `InvalidParties`, `InvalidDescription`.",
+      "name": "create_invoice",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "freelancer",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "client",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "amount",
+          "type_": "i128"
+        },
+        {
+          "doc": "",
+          "name": "description",
+          "type_": "string"
+        },
+        {
+          "doc": "",
+          "name": "due_date",
+          "type_": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "u64",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Register a new invoice denominated in an explicit allowlisted token.\nThe token is stored on the invoice and used by `fund_invoice`, so one\ncontract instance can settle invoices in several stablecoins.\n\n# Errors\n`NotInitialized`, `TokenNotAllowed`, `InvalidAmount`, `InvalidParties`,\n`InvalidDescription`.",
+      "name": "create_invoice_with_token",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "freelancer",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "client",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "amount",
+          "type_": "i128"
+        },
+        {
+          "doc": "",
+          "name": "description",
+          "type_": "string"
+        },
+        {
+          "doc": "",
+          "name": "due_date",
+          "type_": "u64"
+        },
+        {
+          "doc": "",
+          "name": "token",
+          "type_": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "u64",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Client pays the invoice. Requires the named client's auth and transfers\n`amount` of the invoice token straight to the freelancer (instant\nrelease), then marks the invoice Paid. This is the default rule and keeps\nthe original v2 ABI.\n\nIdempotency: once `Paid`, further attempts revert with `AlreadyPaid`, so\ndouble payment is impossible at the contract level.\n\n# Errors\n`InvoiceNotFound`, `AlreadyPaid`, `InsufficientBalance`.",
+      "name": "fund_invoice",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "invoice_id",
+          "type_": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Pay an invoice from a different wallet, for example an employer treasury\nor an agency paying on a client's behalf.\n\nThe supplied `payer` must authorize both this entrypoint and the nested\ntoken transfer. The invoice's named client is unchanged, and the\n`InvoicePaid` event records the actual payer as a topic. The freelancer\ncannot pay their own invoice through this path.\n\n# Errors\n`InvoiceNotFound`, `AlreadyPaid`, `InvalidParties`, `InsufficientBalance`.",
+      "name": "fund_invoice_as_payer",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "invoice_id",
+          "type_": "u64"
+        },
+        {
+          "doc": "",
+          "name": "payer",
+          "type_": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Reserved for the milestone/held-escrow roadmap. In the MVP instant-release\nmodel funds already moved to the freelancer during `fund_invoice`, so this\nis a no-op that simply confirms the invoice is settled.\n\nIn the deployed v1 design this function performs **no state change and no\nfunds movement**. It exists so a future held-escrow model can reuse the\nentrypoint name without an interface break. Callers that depend on it\ndoing anything today are integrating the wrong contract version; a\nfuture redeploy with milestone escrow must deploy a new contract\ninstance.",
+      "name": "release_funds",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "invoice_id",
+          "type_": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Returns a single invoice by identifier, or `Error::InvoiceNotFound`.",
+      "name": "get_invoice",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "invoice_id",
+          "type_": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "Invoice"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "All invoices raised by a freelancer, oldest first. This is the reputation\n/ income-history feed the dashboard renders.",
+      "name": "get_invoice_history",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "freelancer",
+          "type_": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "vec": {
+            "element_type": {
+              "udt": {
+                "name": "Invoice"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Returns the total number of invoices ever created. `0` before the first\ninvoice, then `1` after the first, and so on. Invoice ids are 1-based, so\nthe stored `NextId` counter is one more than the count; this saturating\nsubtraction keeps the function total for any stored value.",
+      "name": "invoice_count",
+      "inputs": [],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "u64",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Paginated read of invoices for a freelancer. Returns up to `len` invoices\nstarting at index `start` (0-indexed), oldest first.\n\nA single call returns at most [`MAX_PAGE_SIZE`] invoices; a larger\n`len` is capped. The end index is computed with saturating arithmetic:\non the 32-bit wasm target `usize` is 32 bits and the release profile\nenables `overflow-checks`, so `start + len` would trap on extreme\ninputs with plain addition. With saturation those inputs return an\nempty or capped page instead.",
+      "name": "get_invoice_range",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "freelancer",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "start",
+          "type_": "u32"
+        },
+        {
+          "doc": "",
+          "name": "len",
+          "type_": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "vec": {
+            "element_type": {
+              "udt": {
+                "name": "Invoice"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "All invoices owed by a client (payer), oldest first.",
+      "name": "get_client_history",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "client",
+          "type_": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "vec": {
+            "element_type": {
+              "udt": {
+                "name": "Invoice"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Returns the default payment token address configured at deployment.",
+      "name": "default_token_address",
+      "inputs": [],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "address",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Every token an invoice may be created with on this instance.",
+      "name": "get_allowed_tokens",
+      "inputs": [],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "vec": {
+                "element_type": "address"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "The contract interface version, as a semantic version symbol.\n\nSoroban Symbols only allow `[A-Za-z0-9_]`, so the dots of a semantic\nversion are written as underscores: this is 1.1.0. The old value\n`\"v1\"` was the first release, so under this scheme it is 1.0.0. The\ninterface has since gained entrypoints and error codes without\nbreaking anything, so this is 1.1.0. The full policy (what each bump\nmeans) lives in `contracts/invoice/README.md`.",
+      "name": "version",
+      "inputs": [],
+      "outputs": [
+        "symbol"
+      ]
+    }
+  }
+]

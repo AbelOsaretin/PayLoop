@@ -13,7 +13,16 @@ PayLoop has two main components that benefit from different testing strategies:
 
 ### Test Organization
 
-The contract test suite in `contracts/invoice/src/test.rs` contains **26 tests** organized into three categories:
+The contract test suite lives in `contracts/invoice/src/test/` as a modular tree sharing a `Fixture` builder (`contracts/invoice/src/test/mod.rs`):
+
+- `contracts/invoice/src/test/mod.rs` — shared `Fixture` / `FixtureBuilder` and resource-budget measurement helpers
+- `contracts/invoice/src/test/create.rs` — constructor state, invoice creation, input validation, `InvoiceCreated` event, freelancer `MockAuth`, and semantic version checks
+- `contracts/invoice/src/test/fund.rs` — funding lifecycle, double-funding/balance guards, client & third-party payer `MockAuth`, `InvoicePaid` events, and `release_funds`
+- `contracts/invoice/src/test/history.rs` — freelancer/client history, `invoice_count`, pagination (`get_invoice_range`), and resource-budget regression tests
+- `contracts/invoice/src/test/tokens.rs` — multi-token allowlist management, idempotency, and admin authorization
+- `contracts/invoice/src/test/properties.rs` — deterministic `proptest` invariants
+
+The suite covers three testing styles:
 
 #### Core Functionality (Using `mock_all_auths`)
 
@@ -37,11 +46,72 @@ The contract test suite in `contracts/invoice/src/test.rs` contains **26 tests**
 ### Running Contract Tests
 
 ```bash
-cd contracts/invoice
-cargo test
+cd contracts
+cargo test --locked
 ```
 
-Output: **18 unit tests** (the test file contains 26 tests; some are grouped under test functions that run multiple assertions).
+### Contract Code Coverage (`cargo-llvm-cov`)
+
+Contract CI (`.github/workflows/contract.yml`) runs `cargo-llvm-cov` on every push and pull request, prints a summary table in the job log and step summary, and uploads an LCOV report (`contract-coverage-lcov`). No hard failing threshold is enforced initially.
+
+Run locally:
+
+```bash
+cd contracts
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov --locked
+cargo llvm-cov --locked --lcov --output-path lcov.info
+cargo llvm-cov report --summary-only
+```
+
+### Mutation Testing (`cargo-mutants`)
+
+Mutation testing verifies that the test suite catches real logic, boundary, and authorization regressions in `contracts/invoice/src/lib.rs` (not just line coverage).
+
+Run locally:
+
+```bash
+cd contracts
+cargo install cargo-mutants --locked
+cargo mutants --package payloop-invoice --file invoice/src/lib.rs --output mutants.out
+```
+
+An optional manual CI job (`mutation-test` in `.github/workflows/contract.yml`) can also be triggered from **Actions → Contract CI → Run workflow** with `run_mutants: true`.
+
+#### Mutation Audit & Killed Mutants
+
+Auditing `contracts/invoice/src/lib.rs` against the original 44-test suite identified the following surviving mutants, which are now killed by dedicated tests:
+
+| Target in `lib.rs` | Mutant | Risk | Killing Test(s) |
+| --- | --- | --- | --- |
+| `add_allowed_token` | Remove `admin.require_auth()` | **Security**: unauthorized caller could extend token allowlist | `tokens::add_allowed_token_requires_admin_auth` |
+| `add_allowed_token` | Skip duplicate check (`existing == token`) | Duplicate allowlist entries inflate storage/iteration cost | `tokens::add_allowed_token_is_idempotent_for_duplicate_token` |
+| `create_invoice_inner` | `amount <= 0` → `amount == 0` or `amount < 0` | **Security**: negative amounts accepted or `amount == 1` rejected | `create::rejects_negative_amount`, `create::accepts_minimum_positive_amount` |
+| `create_invoice_inner` | Drop `InvoiceCreated::publish` or corrupt fields | Broken indexer events / persisted invoice fields | `create::create_invoice_publishes_created_event_and_persists_fields` |
+| `fund_invoice_inner` | `balance < invoice.amount` off-by-one boundary | Boundary mismatch between balance pre-check and transfer | `fund::funding_one_stroop_short_errors` |
+| `fund_invoice` | Drop `InvoicePaid::publish` on direct client path | Missing `InvoicePaid` event when funded via `fund_invoice` | `fund::fund_invoice_publishes_paid_event_with_client_as_payer` |
+| `fund_invoice_as_payer` | Skip `InvoiceNotFound` / `AlreadyPaid` error paths | Silent or wrong error handling on third-party payer path | `fund::fund_invoice_as_payer_missing_and_already_paid_errors` |
+| `release_funds` | Replace body with `Ok(())` | Skips `InvoiceNotFound` existence validation | `fund::release_funds_validates_invoice_existence` |
+| `get_invoice` | Replace missing-key error handling | Unverified `InvoiceNotFound` path on reads | `create::get_invoice_missing_returns_not_found` |
+
+### Contract ABI Snapshot (`contracts/invoice/abi.json`)
+
+The contract's public interface (functions, structs, enums, error codes, and events) is locked by `contracts/invoice/abi.json`. On every push and pull request, `.github/workflows/contract.yml` builds the optimized WASM with the pinned `stellar-cli` toolchain, extracts the spec via `stellar contract info interface`, and diffs it against `contracts/invoice/abi.json`. Any unintended interface change fails CI.
+
+If you make an **intentional** contract interface change:
+
+1. Update the contract and bump `version()` according to `contracts/invoice/README.md`.
+2. Regenerate the committed ABI snapshot using the pinned Stellar CLI:
+
+```bash
+cd contracts
+stellar contract build --locked
+stellar contract info interface \
+  --wasm target/wasm32v1-none/release/payloop_invoice.wasm \
+  --output json-formatted > invoice/abi.json
+```
+
+3. Review `git diff contracts/invoice/abi.json` and commit the updated file alongside your change.
 
 ### Authorization Pattern (Best Practice)
 
@@ -92,16 +162,14 @@ Example template:
 ```rust
 #[test]
 fn my_new_feature_works() {
-    let s = setup();  // or auth_setup() for authorization tests
-    let freelancer = Address::generate(&s.env);
+    let s = Fixture::new();  // or Fixture::explicit_auth() for MockAuth tests
 
     // Execute the operation
-    let result = s.contract.my_new_function(&freelancer);
+    let id = s.create_default_invoice(1_000_000);
 
     // Verify state changed correctly
-    assert_eq!(result, expected_value);
-    let stored = s.contract.get_state(&freelancer);
-    assert_eq!(stored.some_field, expected_value);
+    let stored = s.contract.get_invoice(&id);
+    assert_eq!(stored.amount, 1_000_000);
 }
 ```
 
@@ -200,10 +268,10 @@ Fix any warnings before committing. Violations are also caught in the GitHub Act
 
 Both components are tested in GitHub Actions on every push and pull request:
 
-| Workflow       | Tests                           | Required to pass PR |
-| -------------- | ------------------------------- | ------------------- |
-| `contract.yml` | `cargo test`                    | Yes                 |
-| `web.yml`      | `npm run lint`, `npm run build` | Yes                 |
+| Workflow       | Tests                                                              | Required to pass PR |
+| -------------- | ------------------------------------------------------------------ | ------------------- |
+| `contract.yml` | `cargo test`, `cargo-llvm-cov`, ABI snapshot diff, `stellar build` | Yes                 |
+| `web.yml`      | `npm run lint`, `npm run build`                                    | Yes                 |
 
 Failing tests or lint errors block PR merge until fixed.
 
