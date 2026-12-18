@@ -143,6 +143,37 @@ fn get_invoice_range_caps_page_size() {
 }
 
 #[test]
+fn boundary_get_invoice_range_max_page_size_and_overflow_bounds() {
+    let s = Fixture::new();
+
+    for i in 1..=3 {
+        s.create_default_invoice(1_000_000i128 * i);
+    }
+
+    // len = 0 returns empty without panicking.
+    let empty = s.contract.get_invoice_range(&s.freelancer, &0, &0);
+    assert_eq!(empty.len(), 0);
+
+    // len = u32::MAX clamps to the number of stored invoices.
+    let all = s.contract.get_invoice_range(&s.freelancer, &0, &u32::MAX);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all.get(0).unwrap().id, 1);
+    assert_eq!(all.get(2).unwrap().id, 3);
+
+    // Non-zero start with len = u32::MAX clamps cleanly without overflow.
+    let tail = s.contract.get_invoice_range(&s.freelancer, &1, &u32::MAX);
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail.get(0).unwrap().id, 2);
+    assert_eq!(tail.get(1).unwrap().id, 3);
+
+    // start = u32::MAX with len = u32::MAX saturates and returns empty.
+    let overflow_safe = s
+        .contract
+        .get_invoice_range(&s.freelancer, &u32::MAX, &u32::MAX);
+    assert_eq!(overflow_safe.len(), 0);
+}
+
+#[test]
 fn get_client_history_tracks_invoices_owed() {
     let s = Fixture::new();
     let freelancer1 = Address::generate(&s.env);

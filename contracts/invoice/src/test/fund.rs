@@ -1,8 +1,9 @@
-use super::Fixture;
-use crate::{Error, InvoicePaid, InvoiceStatus};
+use super::{create_token, Fixture};
+use crate::{Error, InvoiceContract, InvoiceContractClient, InvoicePaid, InvoiceStatus};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, MockAuth, MockAuthInvoke},
-    Address, Event as _, IntoVal, String,
+    contract, contractimpl,
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
+    Address, Env, Event as _, IntoVal, String,
 };
 
 #[test]
@@ -300,4 +301,218 @@ fn release_funds_validates_invoice_existence() {
 
     let id = s.create_default_invoice(1_000_000);
     assert_eq!(s.contract.try_release_funds(&id), Ok(Ok(())));
+}
+
+// --- Event & CEI reentrancy tests (from upstream/main) ----------------------
+
+#[test]
+fn fund_invoice_emits_invoice_paid_event_with_exact_topics_and_data() {
+    let s = Fixture::builder()
+        .timestamp(1_700_000_000)
+        .client_balance(7_500_000)
+        .build();
+    let amount = 7_500_000i128;
+
+    let id = s.contract.create_invoice(
+        &s.freelancer,
+        &s.client,
+        &amount,
+        &String::from_str(&s.env, "Audit work"),
+        &0u64,
+    );
+
+    let paid_at = 1_700_042_000u64;
+    s.env.ledger().with_mut(|l| l.timestamp = paid_at);
+    s.contract.fund_invoice(&id);
+
+    let events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        events.events(),
+        &[InvoicePaid {
+            freelancer: s.freelancer.clone(),
+            client: s.client.clone(),
+            payer: s.client.clone(),
+            id,
+            amount,
+            paid_at,
+        }
+        .to_xdr(&s.env, &s.contract.address)],
+    );
+}
+
+#[test]
+fn fund_invoice_as_authorized_payer_emits_invoice_paid_event() {
+    let a = Fixture::builder()
+        .explicit_auth()
+        .timestamp(1_700_010_000)
+        .client_balance(3_000_000)
+        .build();
+
+    a.env.mock_auths(&[MockAuth {
+        address: &a.freelancer,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "create_invoice",
+            args: (
+                a.freelancer.clone(),
+                a.client.clone(),
+                3_000_000i128,
+                String::from_str(&a.env, "Payer auth event test"),
+                0u64,
+            )
+                .into_val(&a.env),
+            sub_invokes: &[],
+        },
+    }]);
+    let id = a.contract.create_invoice(
+        &a.freelancer,
+        &a.client,
+        &3_000_000i128,
+        &String::from_str(&a.env, "Payer auth event test"),
+        &0u64,
+    );
+
+    let paid_at = 1_700_020_000u64;
+    a.env.ledger().with_mut(|l| l.timestamp = paid_at);
+    a.env.mock_auths(&[MockAuth {
+        address: &a.client,
+        invoke: &MockAuthInvoke {
+            contract: &a.contract_address,
+            fn_name: "fund_invoice",
+            args: (id,).into_val(&a.env),
+            sub_invokes: &[MockAuthInvoke {
+                contract: &a.token,
+                fn_name: "transfer",
+                args: (a.client.clone(), a.freelancer.clone(), 3_000_000i128).into_val(&a.env),
+                sub_invokes: &[],
+            }],
+        },
+    }]);
+    a.contract.fund_invoice(&id);
+
+    let events = a.env.events().all().filter_by_contract(&a.contract_address);
+    assert_eq!(
+        events.events(),
+        &[InvoicePaid {
+            freelancer: a.freelancer.clone(),
+            client: a.client.clone(),
+            payer: a.client.clone(),
+            id,
+            amount: 3_000_000i128,
+            paid_at,
+        }
+        .to_xdr(&a.env, &a.contract_address)],
+    );
+}
+
+#[test]
+fn failed_fund_calls_emit_no_events() {
+    let s = Fixture::new();
+
+    // Missing invoice
+    assert_eq!(
+        s.contract.try_fund_invoice(&404u64),
+        Err(Ok(Error::InvoiceNotFound))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Insufficient balance
+    let id = s.create_default_invoice(5_000_000);
+    assert_eq!(
+        s.contract.try_fund_invoice(&id),
+        Err(Ok(Error::InsufficientBalance))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Already paid (double funding)
+    s.token_admin.mint(&s.client, &10_000_000i128);
+    s.contract.fund_invoice(&id);
+    assert_eq!(
+        s.contract.try_fund_invoice(&id),
+        Err(Ok(Error::AlreadyPaid))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+}
+
+#[test]
+fn non_emitting_entrypoints_publish_no_events() {
+    let s = Fixture::new();
+    let (token2, _) = create_token(&s.env, &s.admin);
+
+    s.contract.add_allowed_token(&s.admin, &token2);
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    let id = s.create_default_invoice(1_000_000);
+    s.contract.release_funds(&id);
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+}
+
+#[contract]
+struct HostileToken;
+
+#[contractimpl]
+impl HostileToken {
+    pub fn set_target(env: Env, target: Address) {
+        env.storage().instance().set(&0u32, &target);
+    }
+
+    pub fn balance(_env: Env, _id: Address) -> i128 {
+        1_000
+    }
+
+    pub fn transfer(env: Env, _from: Address, _to: Address, _amount: i128) {
+        let target: Address = env.storage().instance().get(&0u32).unwrap();
+        assert_eq!(
+            InvoiceContractClient::new(&env, &target).try_fund_invoice(&1),
+            Err(Ok(Error::AlreadyPaid))
+        );
+    }
+}
+
+#[test]
+fn reentrant_token_fails_with_already_paid() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let hostile = env.register(HostileToken, ());
+    let contract_id = env.register(InvoiceContract, (Address::generate(&env), hostile.clone()));
+    HostileTokenClient::new(&env, &hostile).set_target(&contract_id);
+    let client = InvoiceContractClient::new(&env, &contract_id);
+    let id = client.create_invoice(
+        &Address::generate(&env),
+        &Address::generate(&env),
+        &100,
+        &String::from_str(&env, "x"),
+        &0,
+    );
+    client.fund_invoice(&id);
 }

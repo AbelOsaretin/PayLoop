@@ -1,4 +1,5 @@
 #![no_std]
+#![warn(missing_docs)]
 
 //! PayLoop invoice contract.
 //!
@@ -24,42 +25,66 @@ use soroban_sdk::{
 /// capped, never rejected.
 const MAX_PAGE_SIZE: u32 = 50;
 
+/// Lifecycle state of an invoice.
 #[contracttype]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InvoiceStatus {
+    /// Created and awaiting payment.
     Pending = 0,
+    /// Funded and settled to the freelancer.
     Paid = 1,
 }
 
+/// On-chain invoice record.
 #[contracttype]
 #[derive(Clone)]
 pub struct Invoice {
+    /// Unique 1-based invoice identifier.
     pub id: u64,
+    /// Address that created the invoice and receives payment.
     pub freelancer: Address,
+    /// Designated client address expected to pay.
     pub client: Address,
+    /// Token contract address used for settlement.
     pub token: Address,
+    /// Payment amount in token base units.
     pub amount: i128,
+    /// Human-readable description of the billed work.
     pub description: String,
+    /// Unix timestamp (seconds) when payment is due.
     pub due_date: u64,
+    /// Current lifecycle status of the invoice.
     pub status: InvoiceStatus,
+    /// Ledger timestamp (seconds) when the invoice was created.
     pub created_at: u64,
+    /// Ledger timestamp (seconds) when paid, or `0` while pending.
     pub paid_at: u64,
 }
 
+/// Contract error codes returned by invoice entrypoints.
 #[contracterror]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Error {
+    /// Contract storage has not been initialized.
     NotInitialized = 1,
+    /// No invoice exists with the requested identifier.
     InvoiceNotFound = 3,
+    /// Invoice has already been paid.
     AlreadyPaid = 4,
+    /// Invoice amount must be positive.
     InvalidAmount = 5,
     // Codes 6+ are appended after the original deployment; existing codes keep
     // their wire encoding, so a deployed v1 contract stays compatible.
+    /// Description is empty or exceeds the maximum length.
     InvalidDescription = 6,
+    /// Parties are invalid (for example, freelancer equals client or payer).
     InvalidParties = 7,
+    /// Payer token balance is lower than the invoice amount.
     InsufficientBalance = 8,
+    /// Token is not in the contract's allowlist.
     TokenNotAllowed = 9,
+    InvalidDueDate = 10,
 }
 
 #[contracttype]
@@ -75,31 +100,44 @@ enum DataKey {
 
 // Events -------------------------------------------------------------------
 
+/// Event emitted when a new invoice is created.
 #[contractevent]
 #[derive(Clone)]
 pub struct InvoiceCreated {
+    /// Freelancer who created the invoice.
     #[topic]
     pub freelancer: Address,
+    /// Client named on the invoice.
     #[topic]
     pub client: Address,
+    /// Assigned invoice identifier.
     pub id: u64,
+    /// Invoice amount in token base units.
     pub amount: i128,
 }
 
+/// Event emitted when an invoice is funded and paid.
 #[contractevent]
 #[derive(Clone)]
 pub struct InvoicePaid {
+    /// Freelancer who received the payment.
     #[topic]
     pub freelancer: Address,
+    /// Client named on the invoice.
     #[topic]
     pub client: Address,
+    /// Address that actually funded the payment.
     #[topic]
     pub payer: Address,
+    /// Paid invoice identifier.
     pub id: u64,
+    /// Paid amount in token base units.
     pub amount: i128,
+    /// Ledger timestamp (seconds) when payment settled.
     pub paid_at: u64,
 }
 
+/// Soroban smart contract for creating and settling freelance invoices.
 #[contract]
 pub struct InvoiceContract;
 
@@ -245,6 +283,9 @@ impl InvoiceContract {
 
         let id: u64 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
         let now = env.ledger().timestamp();
+        if due_date != 0 && due_date < now {
+            return Err(Error::InvalidDueDate);
+        }
 
         let invoice = Invoice {
             id,
@@ -352,14 +393,14 @@ impl InvoiceContract {
             return Err(Error::InsufficientBalance);
         }
 
-        token_client.transfer(&payer, &invoice.freelancer, &invoice.amount);
-
         let now = env.ledger().timestamp();
         invoice.status = InvoiceStatus::Paid;
         invoice.paid_at = now;
         env.storage()
             .persistent()
             .set(&DataKey::Invoice(invoice.id), &invoice);
+
+        token_client.transfer(&payer, &invoice.freelancer, &invoice.amount);
 
         InvoicePaid {
             freelancer: invoice.freelancer.clone(),
@@ -396,6 +437,7 @@ impl InvoiceContract {
 
     // Reads ----------------------------------------------------------------
 
+    /// Returns a single invoice by identifier, or `Error::InvoiceNotFound`.
     pub fn get_invoice(env: Env, invoice_id: u64) -> Result<Invoice, Error> {
         env.storage()
             .persistent()
@@ -453,7 +495,7 @@ impl InvoiceContract {
         let len_val = len.min(MAX_PAGE_SIZE) as usize;
         let mut out: Vec<Invoice> = Vec::new(&env);
         let end_idx = start_idx.saturating_add(len_val).min(ids.len() as usize);
-
+        
         for i in start_idx..end_idx {
             if let Some(inv) = env
                 .storage()
@@ -482,6 +524,7 @@ impl InvoiceContract {
         out
     }
 
+    /// Returns the default payment token address configured at deployment.
     pub fn default_token_address(env: Env) -> Result<Address, Error> {
         Self::default_token(&env)
     }

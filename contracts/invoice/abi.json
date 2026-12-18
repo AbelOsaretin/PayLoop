@@ -1,17 +1,17 @@
 [
   {
     "udt_enum_v0": {
-      "doc": "",
+      "doc": "Lifecycle state of an invoice.",
       "lib": "",
       "name": "InvoiceStatus",
       "cases": [
         {
-          "doc": "",
+          "doc": "Created and awaiting payment.",
           "name": "Pending",
           "value": 0
         },
         {
-          "doc": "",
+          "doc": "Funded and settled to the freelancer.",
           "name": "Paid",
           "value": 1
         }
@@ -20,52 +20,52 @@
   },
   {
     "udt_struct_v0": {
-      "doc": "",
+      "doc": "On-chain invoice record.",
       "lib": "",
       "name": "Invoice",
       "fields": [
         {
-          "doc": "",
+          "doc": "Payment amount in token base units.",
           "name": "amount",
           "type_": "i128"
         },
         {
-          "doc": "",
+          "doc": "Designated client address expected to pay.",
           "name": "client",
           "type_": "address"
         },
         {
-          "doc": "",
+          "doc": "Ledger timestamp (seconds) when the invoice was created.",
           "name": "created_at",
           "type_": "u64"
         },
         {
-          "doc": "",
+          "doc": "Human-readable description of the billed work.",
           "name": "description",
           "type_": "string"
         },
         {
-          "doc": "",
+          "doc": "Unix timestamp (seconds) when payment is due.",
           "name": "due_date",
           "type_": "u64"
         },
         {
-          "doc": "",
+          "doc": "Address that created the invoice and receives payment.",
           "name": "freelancer",
           "type_": "address"
         },
         {
-          "doc": "",
+          "doc": "Unique 1-based invoice identifier.",
           "name": "id",
           "type_": "u64"
         },
         {
-          "doc": "",
+          "doc": "Ledger timestamp (seconds) when paid, or `0` while pending.",
           "name": "paid_at",
           "type_": "u64"
         },
         {
-          "doc": "",
+          "doc": "Current lifecycle status of the invoice.",
           "name": "status",
           "type_": {
             "udt": {
@@ -74,7 +74,7 @@
           }
         },
         {
-          "doc": "",
+          "doc": "Token contract address used for settlement.",
           "name": "token",
           "type_": "address"
         }
@@ -83,56 +83,61 @@
   },
   {
     "udt_error_enum_v0": {
-      "doc": "",
+      "doc": "Contract error codes returned by invoice entrypoints.",
       "lib": "",
       "name": "Error",
       "cases": [
         {
-          "doc": "",
+          "doc": "Contract storage has not been initialized.",
           "name": "NotInitialized",
           "value": 1
         },
         {
-          "doc": "",
+          "doc": "No invoice exists with the requested identifier.",
           "name": "InvoiceNotFound",
           "value": 3
         },
         {
-          "doc": "",
+          "doc": "Invoice has already been paid.",
           "name": "AlreadyPaid",
           "value": 4
         },
         {
-          "doc": "",
+          "doc": "Invoice amount must be positive.",
           "name": "InvalidAmount",
           "value": 5
         },
         {
-          "doc": "",
+          "doc": "Description is empty or exceeds the maximum length.",
           "name": "InvalidDescription",
           "value": 6
         },
         {
-          "doc": "",
+          "doc": "Parties are invalid (for example, freelancer equals client or payer).",
           "name": "InvalidParties",
           "value": 7
         },
         {
-          "doc": "",
+          "doc": "Payer token balance is lower than the invoice amount.",
           "name": "InsufficientBalance",
           "value": 8
         },
         {
-          "doc": "",
+          "doc": "Token is not in the contract's allowlist.",
           "name": "TokenNotAllowed",
           "value": 9
+        },
+        {
+          "doc": "",
+          "name": "InvalidDueDate",
+          "value": 10
         }
       ]
     }
   },
   {
     "event_v0": {
-      "doc": "",
+      "doc": "Event emitted when a new invoice is created.",
       "lib": "",
       "name": "InvoiceCreated",
       "prefix_topics": [
@@ -140,25 +145,25 @@
       ],
       "params": [
         {
-          "doc": "",
+          "doc": "Freelancer who created the invoice.",
           "name": "freelancer",
           "type_": "address",
           "location": "topic_list"
         },
         {
-          "doc": "",
+          "doc": "Client named on the invoice.",
           "name": "client",
           "type_": "address",
           "location": "topic_list"
         },
         {
-          "doc": "",
+          "doc": "Assigned invoice identifier.",
           "name": "id",
           "type_": "u64",
           "location": "data"
         },
         {
-          "doc": "",
+          "doc": "Invoice amount in token base units.",
           "name": "amount",
           "type_": "i128",
           "location": "data"
@@ -169,7 +174,7 @@
   },
   {
     "event_v0": {
-      "doc": "",
+      "doc": "Event emitted when an invoice is funded and paid.",
       "lib": "",
       "name": "InvoicePaid",
       "prefix_topics": [
@@ -177,37 +182,37 @@
       ],
       "params": [
         {
-          "doc": "",
+          "doc": "Freelancer who received the payment.",
           "name": "freelancer",
           "type_": "address",
           "location": "topic_list"
         },
         {
-          "doc": "",
+          "doc": "Client named on the invoice.",
           "name": "client",
           "type_": "address",
           "location": "topic_list"
         },
         {
-          "doc": "",
+          "doc": "Address that actually funded the payment.",
           "name": "payer",
           "type_": "address",
           "location": "topic_list"
         },
         {
-          "doc": "",
+          "doc": "Paid invoice identifier.",
           "name": "id",
           "type_": "u64",
           "location": "data"
         },
         {
-          "doc": "",
+          "doc": "Paid amount in token base units.",
           "name": "amount",
           "type_": "i128",
           "location": "data"
         },
         {
-          "doc": "",
+          "doc": "Ledger timestamp (seconds) when payment settled.",
           "name": "paid_at",
           "type_": "u64",
           "location": "data"
@@ -418,7 +423,7 @@
   },
   {
     "function_v0": {
-      "doc": "",
+      "doc": "Returns a single invoice by identifier, or `Error::InvoiceNotFound`.",
       "name": "get_invoice",
       "inputs": [
         {
@@ -540,7 +545,7 @@
   },
   {
     "function_v0": {
-      "doc": "",
+      "doc": "Returns the default payment token address configured at deployment.",
       "name": "default_token_address",
       "inputs": [],
       "outputs": [

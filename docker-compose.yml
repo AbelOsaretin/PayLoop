@@ -1,0 +1,60 @@
+# Local Stellar Quickstart development stack.
+#
+# Usage:
+#   docker compose up            # start Quickstart, deploy the contract, start the web app
+#   docker compose down -v       # tear down and wipe local ledger state
+#
+# See docs/LOCAL_NETWORK.md for the manual, step-by-step equivalent and
+# known limitations (ephemeral ledger state, mocked off-ramp, Freighter
+# network configuration).
+#
+# Cross-platform note (Windows/macOS/Linux): run via Docker Desktop (Windows/macOS)
+# or native Docker Engine (Linux/WSL2). On Windows, run these commands from a
+# WSL2 shell, not plain PowerShell/cmd, so the bind-mounted scripts keep their
+# executable bit and Unix line endings.
+services:
+  quickstart:
+    image: stellar/quickstart:latest
+    container_name: payloop-quickstart
+    command: ["--standalone", "--enable-soroban-rpc"]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  deploy:
+    image: stellar/quickstart:latest
+    container_name: payloop-local-deploy
+    depends_on:
+      quickstart:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/workspace/scripts/local-network-deploy.sh"]
+    environment:
+      RPC_URL: http://quickstart:8000/soroban/rpc
+      NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
+    volumes:
+      - .:/workspace
+    working_dir: /workspace
+
+  web:
+    image: node:22-bookworm
+    container_name: payloop-web
+    depends_on:
+      deploy:
+        condition: service_completed_successfully
+    working_dir: /workspace/web
+    command: ["/bin/bash", "-c", "npm install && npm run dev -- --hostname 0.0.0.0"]
+    ports:
+      - "3000:3000"
+    volumes:
+      - .:/workspace
+      - web_node_modules:/workspace/web/node_modules
+    environment:
+      HOSTNAME: 0.0.0.0
+
+volumes:
+  web_node_modules:

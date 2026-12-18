@@ -6,6 +6,37 @@ Guide for running PayLoop against a local Stellar Quickstart network instead of 
 
 A local network gives deterministic accounts, fast ledger closes, no shared testnet rate limits, and the ability to reset chain state without waiting for testnet resets.
 
+## Quick start: Docker Compose
+
+The fastest way to get Quickstart and the web app running together is `docker-compose.yml` in the repository root:
+
+```bash
+docker compose up
+```
+
+This starts three services:
+
+1. `quickstart` - the Stellar Quickstart standalone network (RPC on `http://localhost:8000`).
+2. `deploy` - a one-shot helper (`scripts/local-network-deploy.sh`) that waits for Quickstart to be healthy, generates deployer/issuer keys, deploys the test USDC asset and the invoice contract, initializes it, and writes `web/.env.local`.
+3. `web` - the Next.js app (`http://localhost:3000`), started once `deploy` finishes successfully.
+
+### Teardown
+
+```bash
+docker compose down -v
+```
+
+The `-v` flag removes the `web_node_modules` volume along with the containers. Quickstart's ledger state lives only inside the `quickstart` container, so `docker compose down` (with or without `-v`) always resets the local chain; there is no separate volume to prune for ledger data. To start over, run `docker compose down -v` followed by `docker compose up`.
+
+### Platform notes
+
+- **macOS / Linux**: works with a standard Docker Engine or Docker Desktop install; no extra steps.
+- **Windows**: run `docker compose` from a WSL2 shell (not PowerShell/cmd), so the bind-mounted `scripts/` directory keeps Unix line endings and its executable bit. Docker Desktop's WSL2 backend is required.
+
+### Manual setup (no Docker Compose)
+
+Use the steps below if you want to run each piece yourself, debug a step in isolation, or you are on a platform without Docker.
+
 ## 1. Start Quickstart
 
 Prerequisites: Docker, Stellar CLI v27+, Node 22.x.
@@ -98,6 +129,20 @@ Open the app, connect Freighter with the funded account, switch Freighter to the
 3. Create an invoice for a client address.
 4. Open the `/pay/[id]` link with the client wallet.
 5. Fund the invoice and confirm the activity feed updates.
+
+## Automated integration test
+
+`scripts/local-integration.sh` starts its own Quickstart container, deploys the
+built wasm, creates and funds an invoice, checks the balances and removes the
+container. It needs Docker, the Stellar CLI and `jq`:
+
+```bash
+bash scripts/local-integration.sh
+```
+
+CI runs it (`.github/workflows/integration.yml`) on pull requests that touch the
+contract, and on manual dispatch. The script deploys with the constructor, which
+replaces the `initialize` call shown in step 3 above.
 
 ## Known limitations
 

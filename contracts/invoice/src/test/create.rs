@@ -260,3 +260,293 @@ fn version_is_a_semantic_version() {
     assert_eq!(v.split('_').count(), 3);
     assert!(v.chars().all(|c| c.is_ascii_digit() || c == '_'));
 }
+
+// --- Boundary-value, due-date, and event tests (from upstream/main) ---------
+
+#[test]
+fn boundary_amount_minimum_positive_one_succeeds() {
+    let s = Fixture::builder().client_balance(1).build();
+
+    let id = s.contract.create_invoice(
+        &s.freelancer,
+        &s.client,
+        &1i128,
+        &String::from_str(&s.env, "Smallest unit invoice"),
+        &0u64,
+    );
+    let inv = s.contract.get_invoice(&id);
+    assert_eq!(inv.amount, 1i128);
+    assert_eq!(inv.status, InvoiceStatus::Pending);
+
+    s.contract.fund_invoice(&id);
+
+    let token_client = s.token_client();
+    assert_eq!(token_client.balance(&s.client), 0i128);
+    assert_eq!(token_client.balance(&s.freelancer), 1i128);
+    assert_eq!(s.contract.get_invoice(&id).status, InvoiceStatus::Paid);
+}
+
+#[test]
+fn boundary_amount_negative_and_i128_min_rejected() {
+    let s = Fixture::new();
+
+    for bad_amount in [-1i128, i128::MIN] {
+        let res = s.contract.try_create_invoice(
+            &s.freelancer,
+            &s.client,
+            &bad_amount,
+            &String::from_str(&s.env, "Invalid negative amount"),
+            &0u64,
+        );
+        assert_eq!(res, Err(Ok(Error::InvalidAmount)));
+    }
+}
+
+#[test]
+fn boundary_amount_i128_max_create_and_fund_succeeds() {
+    let s = Fixture::builder().client_balance(i128::MAX).build();
+
+    let id = s.contract.create_invoice(
+        &s.freelancer,
+        &s.client,
+        &i128::MAX,
+        &String::from_str(&s.env, "Maximum i128 amount"),
+        &0u64,
+    );
+    let inv = s.contract.get_invoice(&id);
+    assert_eq!(inv.amount, i128::MAX);
+
+    s.contract.fund_invoice(&id);
+
+    let token_client = s.token_client();
+    assert_eq!(token_client.balance(&s.client), 0i128);
+    assert_eq!(token_client.balance(&s.freelancer), i128::MAX);
+    assert_eq!(s.contract.get_invoice(&id).status, InvoiceStatus::Paid);
+}
+
+#[test]
+fn boundary_due_date_zero_and_u64_max_accepted() {
+    let s = Fixture::builder()
+        .timestamp(1_700_000_000)
+        .client_balance(200)
+        .build();
+
+    let id_zero = s.contract.create_invoice(
+        &s.freelancer,
+        &s.client,
+        &100i128,
+        &String::from_str(&s.env, "No due date"),
+        &0u64,
+    );
+    assert_eq!(s.contract.get_invoice(&id_zero).due_date, 0u64);
+
+    let id_max = s.contract.create_invoice(
+        &s.freelancer,
+        &s.client,
+        &100i128,
+        &String::from_str(&s.env, "Far future due date"),
+        &u64::MAX,
+    );
+    assert_eq!(s.contract.get_invoice(&id_max).due_date, u64::MAX);
+
+    s.contract.fund_invoice(&id_zero);
+    s.contract.fund_invoice(&id_max);
+    assert_eq!(s.contract.get_invoice(&id_zero).status, InvoiceStatus::Paid);
+    assert_eq!(s.contract.get_invoice(&id_max).status, InvoiceStatus::Paid);
+}
+
+#[test]
+fn due_date_accepts_zero_now_future_and_rejects_past() {
+    let s = Fixture::builder().timestamp(1_000).build();
+    let d = String::from_str(&s.env, "job");
+
+    assert_eq!(
+        s.contract
+            .try_create_invoice(&s.freelancer, &s.client, &100, &d, &999),
+        Err(Ok(Error::InvalidDueDate))
+    );
+    assert!(s
+        .contract
+        .try_create_invoice(&s.freelancer, &s.client, &100, &d, &0)
+        .is_ok());
+    assert!(s
+        .contract
+        .try_create_invoice(&s.freelancer, &s.client, &100, &d, &1_000)
+        .is_ok());
+    assert!(s
+        .contract
+        .try_create_invoice(&s.freelancer, &s.client, &100, &d, &1_001)
+        .is_ok());
+}
+
+#[test]
+fn create_invoice_emits_invoice_created_event_with_exact_topics_and_data() {
+    let s = Fixture::new();
+    let amount = 2_500_000i128;
+
+    let id = s.contract.create_invoice(
+        &s.freelancer,
+        &s.client,
+        &amount,
+        &String::from_str(&s.env, "Design milestone"),
+        &0u64,
+    );
+
+    let events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        events.events(),
+        &[InvoiceCreated {
+            freelancer: s.freelancer.clone(),
+            client: s.client.clone(),
+            id,
+            amount,
+        }
+        .to_xdr(&s.env, &s.contract.address)],
+    );
+}
+
+#[test]
+fn create_invoice_with_token_emits_invoice_created_event() {
+    let s = Fixture::new();
+    let (token2, _) = create_token(&s.env, &s.admin);
+    s.contract.add_allowed_token(&s.admin, &token2);
+
+    let amount = 4_200_000i128;
+    let id = s.contract.create_invoice_with_token(
+        &s.freelancer,
+        &s.client,
+        &amount,
+        &String::from_str(&s.env, "Multi-token invoice"),
+        &0u64,
+        &token2,
+    );
+
+    let events = s.env.events().all().filter_by_contract(&s.contract.address);
+    assert_eq!(
+        events.events(),
+        &[InvoiceCreated {
+            freelancer: s.freelancer.clone(),
+            client: s.client.clone(),
+            id,
+            amount,
+        }
+        .to_xdr(&s.env, &s.contract.address)],
+    );
+}
+
+#[test]
+fn failed_create_calls_emit_no_events() {
+    let s = Fixture::new();
+    let (disallowed_token, _) = create_token(&s.env, &s.admin);
+
+    // Invalid amount
+    assert_eq!(
+        s.contract.try_create_invoice(
+            &s.freelancer,
+            &s.client,
+            &0i128,
+            &String::from_str(&s.env, "job"),
+            &0u64,
+        ),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Self-directed parties
+    assert_eq!(
+        s.contract.try_create_invoice(
+            &s.freelancer,
+            &s.freelancer,
+            &1_000i128,
+            &String::from_str(&s.env, "job"),
+            &0u64,
+        ),
+        Err(Ok(Error::InvalidParties))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Empty description
+    assert_eq!(
+        s.contract.try_create_invoice(
+            &s.freelancer,
+            &s.client,
+            &1_000i128,
+            &String::from_str(&s.env, ""),
+            &0u64,
+        ),
+        Err(Ok(Error::InvalidDescription))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+
+    // Disallowed token
+    assert_eq!(
+        s.contract.try_create_invoice_with_token(
+            &s.freelancer,
+            &s.client,
+            &1_000i128,
+            &String::from_str(&s.env, "job"),
+            &0u64,
+            &disallowed_token,
+        ),
+        Err(Ok(Error::TokenNotAllowed))
+    );
+    assert!(s
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&s.contract.address)
+        .events()
+        .is_empty());
+}
+
+#[test]
+fn unauthorized_calls_emit_no_events() {
+    let a = Fixture::explicit_auth();
+
+    let create_res = a.contract.try_create_invoice(
+        &a.freelancer,
+        &a.client,
+        &1_000_000i128,
+        &String::from_str(&a.env, "unauth create"),
+        &0u64,
+    );
+    assert!(create_res.is_err());
+    assert!(a
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&a.contract_address)
+        .events()
+        .is_empty());
+
+    // Create legitimately, then attempt unauthenticated fund.
+    let id = a.create_invoice_with_freelancer_auth();
+
+    let fund_res = a.contract.try_fund_invoice(&id);
+    assert!(fund_res.is_err());
+    assert!(a
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&a.contract_address)
+        .events()
+        .is_empty());
+}

@@ -96,8 +96,8 @@ Semantics worth knowing:
 - Funding always moves the **invoice amount that was recorded at creation**;
   the payer cannot pay a different amount and the freelancer cannot change the
   amount after creation.
-- `due_date` is informational (rendered in UIs, used for overdue badges); the
-  contract does not enforce it. There is no expiry: an overdue invoice can
+- `due_date` is `0` for "no due date" or a Unix timestamp `>= created_at` (earlier
+  values fail with `InvalidDueDate`). There is no expiry: an overdue invoice can
   still be paid so late payments are not locked out.
 - `invoice_count` returns the number of invoices ever created, **not** the next
   invoice id: it is `0` before the first invoice and `N` after `N` creations.
@@ -164,6 +164,7 @@ updates it in step 4.
 | 7 | `InvalidParties` | `freelancer == client`, or the freelancer supplied as the third-party `payer` |
 | 8 | `InsufficientBalance` | payer's token balance below `invoice.amount` at fund time (advisory pre-check; the token transfer remains the authoritative check) |
 | 9 | `TokenNotAllowed` | `create_invoice_with_token` called with a token outside the allowlist |
+| 10 | `InvalidDueDate` | `due_date` is non-zero and earlier than the creation ledger timestamp |
 
 Codes 6–9 were appended after the original testnet deployment, so v1 wire
 encodings of codes 1–5 are unchanged.
@@ -178,6 +179,23 @@ encodings of codes 1–5 are unchanged.
 Marking users as topics means a platform can craft event claims
 (`?topic0=...&topic1=<freelancer>`) against Soroban RPC to listen only for one
 participant's activity, instead of scanning invoices.
+
+## Boundary-value behaviour
+
+The contract test suite (`contracts/invoice/src/test.rs`) locks down the
+expected result at numeric and pagination extremes without panicking:
+
+| Input / Boundary | Entrypoint(s) | Expected Result |
+| --- | --- | --- |
+| `amount = 1` (minimum positive base unit) | `create_invoice`, `fund_invoice` | Succeeds; transfers exactly 1 base unit and marks invoice `Paid`. |
+| `amount = 0`, `-1`, `i128::MIN` | `create_invoice` | Rejected with `Error::InvalidAmount` (`#5`); no state change, no event. |
+| `amount = i128::MAX` | `create_invoice`, `fund_invoice` | Accepted on create; `fund_invoice` succeeds when client holds `i128::MAX` and freelancer starts at `0` (token SAC enforces balance overflow if recipient already holds a non-zero balance). |
+| `due_date = 0` | `create_invoice`, `fund_invoice` | Accepted and stored as `0`; informational only (not enforced at fund time). |
+| `due_date = u64::MAX` | `create_invoice`, `fund_invoice` | Accepted and stored as `u64::MAX`; informational only (no timestamp overflow). |
+| `start = 0, len = 0` | `get_invoice_range` | Returns empty `Vec<Invoice>`. |
+| `start = 0, len = u32::MAX` | `get_invoice_range` | Clamps to stored history length and returns all invoices for that freelancer. |
+| `start = 1, len = u32::MAX` | `get_invoice_range` | Uses `saturating_add` and clamps to stored history length; returns remaining invoices. |
+| `start = u32::MAX, len = u32::MAX` | `get_invoice_range` | Uses `saturating_add` (safe on both 32-bit `wasm32v1-none` and 64-bit hosts) and returns empty `Vec<Invoice>` without panicking. |
 
 ## Build, test, verify
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useWallet } from "@/components/WalletProvider";
 import { ConnectPrompt } from "@/components/ConnectPrompt";
@@ -24,6 +25,17 @@ import { TrustlineButton } from "@/components/TrustlineButton";
 import { TokenAmount } from "@/components/TokenAmount";
 import { isOverdue } from "@/lib/invoice-helpers";
 import { useAsyncResource } from "@/lib/use-async-resource";
+import {
+  readDashboardCache,
+  writeDashboardCache,
+} from "@/lib/dashboard-cache";
+
+type DashboardData = {
+  owner: string;
+  invoices: Invoice[];
+  balances: Record<string, bigint>;
+  clientSummary: ClientInvoiceSummary;
+};
 
 const NO_INVOICES: Invoice[] = [];
 const NO_BALANCES: Record<string, bigint> = {};
@@ -58,6 +70,7 @@ export default function DashboardPage() {
         if (value !== null) next[t.id] = value;
       });
       return {
+        owner: address as string,
         // Newest first.
         invoices: [...hist].reverse(),
         balances: next,
@@ -67,9 +80,20 @@ export default function DashboardPage() {
     [address],
     { enabled: Boolean(address), fallbackError: "Failed to load your invoices." },
   );
-  const invoices = data?.invoices ?? NO_INVOICES;
-  const balances = data?.balances ?? NO_BALANCES;
-  const clientSummary = data?.clientSummary ?? NO_CLIENT_SUMMARY;
+  // The resource keeps old data across a wallet switch, so match the owner.
+  const fresh = data && data.owner === address ? data : undefined;
+  const cached = useMemo(
+    () => (address ? readDashboardCache<DashboardData>(address) : null),
+    [address],
+  );
+  useEffect(() => {
+    if (fresh) writeDashboardCache(fresh.owner, fresh);
+  }, [fresh]);
+  const view = fresh ?? cached ?? undefined;
+  const stale = !fresh && cached !== null;
+  const invoices = view?.invoices ?? NO_INVOICES;
+  const balances = view?.balances ?? NO_BALANCES;
+  const clientSummary = view?.clientSummary ?? NO_CLIENT_SUMMARY;
 
   if (!isConfigured()) {
     return (
@@ -149,6 +173,14 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {stale && (
+        <p className="text-sm text-amber-300" role="status">
+          {loading
+            ? "Showing saved data, updating…"
+            : "Showing saved data. It may be out of date."}
+        </p>
+      )}
 
       <IncomeOverview invoices={invoices} />
 
