@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { FORBIDDEN_ORIGIN_MESSAGE, isAllowedOrigin } from "@/lib/origin";
+import { readJsonBody } from "@/lib/request-body";
 
 // Feedback intake. Stores nothing itself; forwards each submission to whatever
 // sink is configured via env, so the deployment stays stateless:
@@ -6,7 +8,6 @@ import { NextResponse } from "next/server";
 // If no sink is set we still 200 and log server-side, so the UX never breaks
 // during a demo. Sentry (if configured) also captures it as a breadcrumb.
 
-const MAX_BODY_BYTES = 8 * 1024;
 const RATE_LIMIT_PER_MINUTE = 5;
 const RATE_WINDOW_MS = 60 * 1000;
 
@@ -55,6 +56,13 @@ function str(v: unknown, max: number): string {
 }
 
 export async function POST(req: Request) {
+  if (!isAllowedOrigin(req)) {
+    return NextResponse.json(
+      { error: FORBIDDEN_ORIGIN_MESSAGE },
+      { status: 403 },
+    );
+  }
+
   const ip = clientIp(req);
   const retryAfter = checkRateLimit(ip);
   if (retryAfter !== null) {
@@ -64,27 +72,14 @@ export async function POST(req: Request) {
     );
   }
 
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) {
-    return NextResponse.json({ error: "Request body too large." }, { status: 400 });
+  const result = await readJsonBody(req);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error },
+      { status: result.status },
+    );
   }
-
-  let raw: string;
-  try {
-    raw = await req.text();
-  } catch {
-    return NextResponse.json({ error: "Invalid body." }, { status: 400 });
-  }
-  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
-    return NextResponse.json({ error: "Request body too large." }, { status: 400 });
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+  const parsed = result.body;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }

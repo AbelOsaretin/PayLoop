@@ -6,6 +6,8 @@ import {
   handleFaucetRequest,
   submitMint,
 } from "@/lib/faucet";
+import { FORBIDDEN_ORIGIN_MESSAGE, isAllowedOrigin } from "@/lib/origin";
+import { readJsonBody } from "@/lib/request-body";
 import {
   TurnstileVerificationError,
   verifyTurnstileToken,
@@ -51,6 +53,19 @@ export async function POST(req: Request) {
     );
   }
 
+  if (!isAllowedOrigin(req)) {
+    return NextResponse.json(
+      { error: FORBIDDEN_ORIGIN_MESSAGE },
+      { status: 403 },
+    );
+  }
+
+  const parsed = await readJsonBody(req);
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: parsed.error },
+      { status: parsed.status },
+    );
   let address: unknown;
   let turnstileToken: unknown;
   try {
@@ -60,6 +75,7 @@ export async function POST(req: Request) {
   } catch {
     address = undefined;
   }
+  const address = (parsed.body as { address?: unknown } | null)?.address;
 
   // Extract client IP (works on Vercel and most proxies)
   const ip =
