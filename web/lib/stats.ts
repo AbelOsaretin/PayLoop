@@ -134,3 +134,37 @@ export function overdueTotalsByToken(
   }
   return totals;
 }
+
+type ClientTokenTotals = { paid: bigint; pending: bigint; overdue: bigint };
+
+/** Each visible invoice belongs to one client and one status bucket per token. */
+export function groupInvoicesByClient(
+  invoices: readonly Pick<
+    Invoice,
+    "client" | "token" | "status" | "amount" | "dueDate"
+  >[],
+  nowMs = Date.now(),
+): Map<string, Map<string, ClientTokenTotals>> {
+  const groups = new Map<string, Map<string, ClientTokenTotals>>();
+  for (const invoice of invoices) {
+    let tokens = groups.get(invoice.client);
+    if (!tokens) {
+      tokens = new Map();
+      groups.set(invoice.client, tokens);
+    }
+    const totals = tokens.get(invoice.token) ?? {
+      paid: 0n,
+      pending: 0n,
+      overdue: 0n,
+    };
+    const bucket =
+      invoice.status === "Paid"
+        ? "paid"
+        : isOverdue(invoice, nowMs)
+          ? "overdue"
+          : "pending";
+    totals[bucket] += invoice.amount;
+    tokens.set(invoice.token, totals);
+  }
+  return groups;
+}
