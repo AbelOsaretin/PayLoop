@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useWallet } from "@/components/WalletProvider";
 import { ConnectPrompt } from "@/components/ConnectPrompt";
 import { ScanStatus } from "@/components/ScanStatus";
@@ -10,19 +11,40 @@ import { Alert, EmptyState, Spinner } from "@/components/ui";
 import { config, explorer, isConfigured } from "@/lib/config";
 import { formatDate, humanizeDescription, shortAddress } from "@/lib/format";
 import { todayDateInputValue } from "@/lib/invoice-helpers";
+import { qrSvg } from "@/lib/qr";
 import { buildStatement, parseRange, statementTitle } from "@/lib/statement";
+import {
+  buildVerifyUrl,
+  buildVerifyUrlWithRange,
+  parseVerifyQuery,
+  rangeFromQuery,
+} from "@/lib/statement-verify";
 import { useInvoiceScan } from "@/lib/use-invoice-scan";
 
 // Printable proof of income: every invoice the connected wallet was paid for in
 // a date range, with totals and links to check each one on-chain. Built in the
 // browser from the same invoice scan as the History page; print or save as PDF.
+// `?addr=` opens the same list read-only for anyone holding the statement.
 export default function StatementPage() {
-  const { address } = useWallet();
+  return (
+    <Suspense fallback={null}>
+      <StatementView />
+    </Suspense>
+  );
+}
+
+function StatementView() {
+  const searchParams = useSearchParams();
+  const verify = parseVerifyQuery(searchParams.toString());
+  const { address: walletAddress } = useWallet();
+  const address = verify?.address ?? walletAddress;
+  const readOnly = Boolean(verify?.address);
   const scan = useInvoiceScan();
   const today = todayDateInputValue();
-  const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
+  const defaults = rangeFromQuery(verify ?? { from: null, to: null }, today);
+  const [from, setFrom] = useState(defaults.from);
   const [showClients, setShowClients] = useState(false);
-  const [to, setTo] = useState(today);
+  const [to, setTo] = useState(defaults.to);
 
   const parsed = useMemo(() => parseRange(from, to), [from, to]);
   const statement = useMemo(() => {
@@ -36,6 +58,23 @@ export default function StatementPage() {
       new Date().toLocaleDateString(undefined, { dateStyle: "long" }),
     );
   }, []);
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const verifyUrl = address && origin ? buildVerifyUrl(origin, address) : "";
+  const verifyUrlWithRange =
+    address && origin && parsed.ok
+      ? buildVerifyUrlWithRange(origin, address, from, to)
+      : verifyUrl;
+  const qrSrc = useMemo(() => {
+    if (!verifyUrlWithRange || typeof window === "undefined") return "";
+    try {
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+        qrSvg(verifyUrlWithRange),
+      )}`;
+    } catch {
+      return "";
+    }
+  }, [verifyUrlWithRange]);
 
   function print() {
     // The document title becomes the suggested file name in "Save as PDF".
@@ -68,14 +107,15 @@ export default function StatementPage() {
     );
   }
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
   const canPrint = Boolean(statement && statement.rows.length > 0);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Income statement</h1>
+          <h1 className="text-2xl font-bold">
+            {readOnly ? "Income statement (read-only)" : "Income statement"}
+          </h1>
           <p className="mt-1 text-sm text-slate-400">
             Paid invoices where you were the freelancer, for the dates you
             choose.
@@ -131,7 +171,7 @@ export default function StatementPage() {
         <button
           onClick={print}
           disabled={!canPrint}
-          className="btn-primary ml-auto text-sm"
+          className="btn-primary ml-auto text-sm no-print"
         >
           Print / Save as PDF
         </button>
@@ -251,6 +291,32 @@ export default function StatementPage() {
               </div>
             </section>
           ))}
+
+          <section
+            className="flex flex-wrap items-center gap-4 border-t border-white/10 pt-4"
+            aria-label="Statement verification"
+          >
+            {qrSrc && (
+              <img
+                src={qrSrc}
+                alt={`QR code linking to the read-only statement for ${address}`}
+                className="h-28 w-28 shrink-0 print:h-24 print:w-24"
+              />
+            )}
+            <div className="min-w-0 flex-1 space-y-1 text-xs text-slate-400">
+              <p className="font-semibold text-slate-300">
+                Verify this statement
+              </p>
+              <p>
+                Scan the QR code or open the link to see the read-only list of
+                paid invoices this statement was generated from.
+              </p>
+              <p className="break-all font-mono">{verifyUrl}</p>
+              <p>
+                Generated {generatedOn || "today"} · range {from} to {to}
+              </p>
+            </div>
+          </section>
 
           <footer className="space-y-1 border-t border-white/10 pt-4 text-xs text-slate-400">
             <p>
