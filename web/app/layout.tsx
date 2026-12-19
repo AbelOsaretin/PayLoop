@@ -113,6 +113,12 @@ export default function RootLayout({
                   <Link href="/help" className="transition hover:text-white">
                     Help
                   </Link>
+                  <Link
+                    href="/settings"
+                    className="transition hover:text-white"
+                  >
+                    Settings
+                  </Link>
                   <a
                     href="https://github.com/Yormee-103/PayLoop"
                     target="_blank"
