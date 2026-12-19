@@ -105,7 +105,7 @@ function toCodewords(text: string, version: number): number[] {
     for (let i = length - 1; i >= 0; i--) bits.push((value >> i) & 1);
   };
   push(0b0100, 4); // byte mode
-  push(bytes.length, 8);
+  push(bytes.length, version <= 9 ? 8 : 16);
   for (const byte of bytes) push(byte, 8);
   const remaining = dataCapacity * 8 - bits.length;
   push(0, Math.min(4, remaining));
