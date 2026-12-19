@@ -181,7 +181,11 @@ export default function PayClient({ id }: { id: string }) {
   const insufficient = balance !== null && balance < invoice.amount && !isPaid;
 
   return (
-    <div className="mx-auto max-w-lg space-y-6">
+    <div
+      className={`mx-auto max-w-lg space-y-6${
+        receiptOpen ? "" : " print-area invoice-print"
+      }`}
+    >
       <div className="text-center">
         <h1 className="text-2xl font-bold">Invoice #{invoice.id}</h1>
         <p className="mt-1 text-sm text-slate-400">
@@ -234,7 +238,7 @@ export default function PayClient({ id }: { id: string }) {
         {invoice.dueDate > 0n && !isPaid && !paidHash && (
           <button
             type="button"
-            className="btn-ghost text-sm"
+            className="btn-ghost text-sm no-print"
             onClick={() => {
               const paymentUrl = new URL(
                 "/pay/" + invoice.id,
@@ -268,7 +272,7 @@ export default function PayClient({ id }: { id: string }) {
             )}
             <button
               onClick={() => setReceiptOpen(true)}
-              className="btn-ghost mt-3 text-sm"
+              className="btn-ghost mt-3 text-sm no-print"
             >
               ⬇ Download PDF receipt
             </button>
@@ -277,7 +281,7 @@ export default function PayClient({ id }: { id: string }) {
 
         {isOwner && (
           <div
-            className="space-y-3 rounded-lg border border-brand-500/30 bg-brand-500/10 p-4 text-sm"
+            className="no-print space-y-3 rounded-lg border border-brand-500/30 bg-brand-500/10 p-4 text-sm"
             data-testid="owner-actions"
           >
             <div>
@@ -339,7 +343,7 @@ export default function PayClient({ id }: { id: string }) {
         )}
 
         {!isPaid && (
-          <>
+          <div className="no-print">
             {!address ? (
               <button
                 onClick={openWalletPicker}
@@ -437,7 +441,7 @@ export default function PayClient({ id }: { id: string }) {
                 )}
               </>
             )}
-          </>
+          </div>
         )}
       </div>
 

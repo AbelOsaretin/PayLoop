@@ -186,7 +186,9 @@ html.light .shadow-black\/20 {
     0 8px 10px -6px rgb(203 213 225 / 0.5);
 }
 
-/* Print: only the .print-area is visible, rendered as a plain white invoice. */
+/* Print: only the .print-area is visible, rendered as a plain white invoice.
+   Chrome (navbar, footer, feedback widget, buttons) is display:none so it takes
+   no paper, and colours are forced to ink-on-white for both themes. */
 @media print {
   body {
     background: #fff !important;
@@ -203,6 +205,14 @@ html.light .shadow-black\/20 {
     inset: 0;
     width: 100%;
     padding: 0;
+    background: #fff !important;
+    color: #0f172a !important;
+  }
+  header,
+  footer,
+  .no-print,
+  .print-area .no-print {
+    display: none !important;
   }
   .invoice-print {
     background: #fff !important;
